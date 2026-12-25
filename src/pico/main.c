@@ -1,0 +1,132 @@
+/* main.c - LIN adapter on a Raspberry Pi Pico 2 W
+ *
+ * Core 1: the wire. Nothing but this loop, no interrupts: it sees every byte a few microseconds after it came.
+ * Core 0: USB and the line protocol.
+ * They share one lin_t; a spin lock is held for the time of one call, a few microseconds. */
+#include "board.h"
+#include "lin.h"
+#include "proto.h"
+
+#include "hardware/gpio.h"
+#include "hardware/uart.h"
+#include "pico/bootrom.h"
+#include "pico/critical_section.h"
+#include "pico/multicore.h"
+#include "pico/stdlib.h"
+#include "tusb.h"
+
+static lin_t              Lin;
+static proto_t            Proto;
+static critical_section_t Lock;
+
+static void lock(void)   { critical_section_enter_blocking(&Lock); }
+static void unlock(void) { critical_section_exit(&Lock); }
+
+/* ------------------------------ the wire ------------------------------ */
+static void port_set_baud(void *ctx, uint32_t baud)
+{
+    (void)ctx;
+    (void)uart_set_baudrate(LIN_UART, baud);
+}
+
+static void port_tx(void *ctx, uint8_t byte)
+{
+    (void)ctx;
+    uart_get_hw(LIN_UART)->dr = byte;    /* never more than two waiting, the FIFO holds 32 */
+}
+
+static void port_low(void *ctx, bool on)
+{
+    (void)ctx;
+    /* at the pin, past the UART: exact length, and its receiver goes on reading the echo */
+    gpio_set_outover(LIN_PIN_TX, on ? GPIO_OVERRIDE_LOW : GPIO_OVERRIDE_NORMAL);
+}
+
+static void port_enable(void *ctx, bool on)
+{
+    (void)ctx;
+    gpio_put(LIN_PIN_SLP_N, on);
+}
+
+static const lin_port_t Port = { port_set_baud, port_tx, port_low, port_enable };
+
+static void wire_init(void)
+{
+    gpio_init(LIN_PIN_SLP_N);
+    gpio_put(LIN_PIN_SLP_N, false);
+    gpio_set_dir(LIN_PIN_SLP_N, GPIO_OUT);
+    (void)uart_init(LIN_UART, 19200u);
+    uart_set_format(LIN_UART, 8u, 1u, UART_PARITY_NONE);
+    gpio_set_function(LIN_PIN_TX, GPIO_FUNC_UART);
+    gpio_set_function(LIN_PIN_RX, GPIO_FUNC_UART);
+    gpio_pull_up(LIN_PIN_RX);            /* RXD of the TJA1021 is open drain */
+}
+
+static void core1_main(void)
+{
+    for (;;) {
+        lock();
+        uint64_t now = time_us_64();
+        while (uart_is_readable(LIN_UART)) {
+            uint32_t dr   = uart_get_hw(LIN_UART)->dr;
+            uint8_t  byte = (uint8_t)(dr & UART_UARTDR_DATA_BITS);
+            bool     fe   = (dr & UART_UARTDR_FE_BITS) != 0u;
+            bool     brk  = ((dr & UART_UARTDR_BE_BITS) != 0u) || (fe && (byte == 0u));
+            lin_rx(&Lin, byte, brk, fe || ((dr & UART_UARTDR_OE_BITS) != 0u), now);
+        }
+        lin_step(&Lin, now);
+        unlock();
+        busy_wait_us_32(2u);             /* lets core 0 have the lock */
+    }
+}
+
+/* ------------------------------ the PC ------------------------------ */
+/* Opening the port with 1200 baud starts the boot loader: a new firmware without pressing BOOTSEL */
+void tud_cdc_line_coding_cb(uint8_t itf, cdc_line_coding_t const *coding)
+{
+    (void)itf;
+    if (coding->bit_rate == 1200u) {
+        lock();
+        lin_close(&Lin);
+        unlock();
+        reset_usb_boot(0u, 0u);
+    }
+}
+
+int main(void)
+{
+    critical_section_init(&Lock);
+    wire_init();
+    lin_init(&Lin, &Port, NULL);
+    proto_init(&Proto, &Lin, MODEL, FIRMWARE, lock, unlock);
+    (void)tusb_init();
+    multicore_launch_core1(core1_main);
+
+    bool there = false;
+    for (;;) {
+        tud_task();
+        bool now_there = tud_cdc_connected();        /* DTR: a program has opened the port */
+        if (!now_there) {
+            if (there) {
+                proto_disconnect(&Proto);
+                tud_cdc_read_flush();
+                (void)tud_cdc_write_clear();
+            }
+            there = false;
+            continue;
+        }
+        there = true;
+        while (proto_ready(&Proto) && (tud_cdc_available() > 0u)) {
+            proto_feed(&Proto, (char)tud_cdc_read_char(), time_us_64());
+        }
+        proto_poll(&Proto, time_us_64());
+
+        size_t      n;
+        const char *s    = proto_output(&Proto, &n);
+        uint32_t    room = tud_cdc_write_available();
+        if ((n > 0u) && (room > 0u)) {
+            proto_sent(&Proto, tud_cdc_write(s, (n < room) ? (uint32_t)n : room));
+        }
+        (void)tud_cdc_write_flush();
+    }
+}

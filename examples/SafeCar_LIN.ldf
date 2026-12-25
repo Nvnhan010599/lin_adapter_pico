@@ -1,0 +1,199 @@
+/* SafeCar_LIN.ldf - the seat network of the SafeCar course project (SIMULATED: IDs, sizes and names are made up)
+ *
+ * Master: SRS, the airbag ECU. It needs to know who sits where and who is buckled up before it fires anything.
+ * Slaves: SeatDrv (driver seat), SeatPass (passenger seat with a weight mat).
+ * Read it top down: who is on the bus, which signals exist, which frame carries them, when each header goes out. */
+LIN_description_file;
+LIN_protocol_version = "2.1";
+LIN_language_version = "2.1";
+LIN_speed = 19.2 kbps;
+Channel_name = "Seats";
+
+Nodes {
+  Master: SRS, 10 ms, 0.1 ms;                 /* time base, jitter */
+  Slaves: SeatDrv, SeatPass;
+}
+
+/* name: size in bits, initial value, publisher, subscribers */
+Signals {
+  Srs_BeltLampDrv: 2, 0, SRS, SeatDrv;
+  Srs_BeltLampPass: 2, 0, SRS, SeatPass;
+  Srs_LampLevel: 4, 8, SRS, SeatDrv, SeatPass;
+  Srs_LinAlive: 4, 0, SRS, SeatDrv, SeatPass;
+  Srs_ChimeRequest: 2, 0, SRS, SeatDrv;
+  Srs_ZeroCalibRequest: 8, 0, SRS, SeatPass;
+  SeatDrv_Buckle: 2, 3, SeatDrv, SRS;
+  SeatDrv_Position: 8, 255, SeatDrv, SRS;
+  SeatDrv_RespError: 1, 0, SeatDrv, SRS;
+  SeatPass_Buckle: 2, 3, SeatPass, SRS;
+  SeatPass_OccupantClass: 3, 7, SeatPass, SRS;
+  SeatPass_Weight: 10, 1023, SeatPass, SRS;
+  SeatPass_RespError: 1, 0, SeatPass, SRS;
+  SeatDrv_MemoryKey: 3, 0, SeatDrv, SeatPass;
+}
+
+Diagnostic_signals {
+  MasterReqB0: 8, 0;
+  MasterReqB1: 8, 0;
+  MasterReqB2: 8, 0;
+  MasterReqB3: 8, 0;
+  MasterReqB4: 8, 0;
+  MasterReqB5: 8, 0;
+  MasterReqB6: 8, 0;
+  MasterReqB7: 8, 0;
+  SlaveRespB0: 8, 0;
+  SlaveRespB1: 8, 0;
+  SlaveRespB2: 8, 0;
+  SlaveRespB3: 8, 0;
+  SlaveRespB4: 8, 0;
+  SlaveRespB5: 8, 0;
+  SlaveRespB6: 8, 0;
+  SlaveRespB7: 8, 0;
+}
+
+/* name: ID (6 bits, without parity), publisher, size in bytes { signal, start bit; } */
+Frames {
+  SRS_LampCmd: 0x10, SRS, 2 {
+    Srs_BeltLampDrv, 0;
+    Srs_BeltLampPass, 2;
+    Srs_LampLevel, 4;
+    Srs_LinAlive, 8;
+  }
+  SRS_ChimeCmd: 0x11, SRS, 1 {
+    Srs_ChimeRequest, 0;
+  }
+  SRS_ZeroCalibCmd: 0x12, SRS, 1 {
+    Srs_ZeroCalibRequest, 0;
+  }
+  SeatDrv_Status: 0x20, SeatDrv, 2 {
+    SeatDrv_Buckle, 0;
+    SeatDrv_RespError, 7;
+    SeatDrv_Position, 8;
+  }
+  SeatPass_Status: 0x21, SeatPass, 4 {
+    SeatPass_Buckle, 0;
+    SeatPass_OccupantClass, 2;
+    SeatPass_RespError, 7;
+    SeatPass_Weight, 8;
+  }
+  SeatDrv_Keys: 0x22, SeatDrv, 1 {            /* slave to slave: the master sends the header only */
+    SeatDrv_MemoryKey, 0;
+  }
+}
+
+/* one slot for several frames of the master, sent only when there is something new; the first one has priority */
+Sporadic_frames {
+  SRS_Event: SRS_ChimeCmd, SRS_ZeroCalibCmd;
+}
+
+Diagnostic_frames {
+  MasterReq: 0x3c {
+    MasterReqB0, 0;
+    MasterReqB1, 8;
+    MasterReqB2, 16;
+    MasterReqB3, 24;
+    MasterReqB4, 32;
+    MasterReqB5, 40;
+    MasterReqB6, 48;
+    MasterReqB7, 56;
+  }
+  SlaveResp: 0x3d {
+    SlaveRespB0, 0;
+    SlaveRespB1, 8;
+    SlaveRespB2, 16;
+    SlaveRespB3, 24;
+    SlaveRespB4, 32;
+    SlaveRespB5, 40;
+    SlaveRespB6, 48;
+    SlaveRespB7, 56;
+  }
+}
+
+Node_attributes {
+  SeatDrv {
+    LIN_protocol = "2.1";
+    configured_NAD = 0x01;
+    initial_NAD = 0x01;
+    product_id = 0x7FFE, 0x0001, 1;
+    response_error = SeatDrv_RespError;
+    P2_min = 50 ms;
+    ST_min = 0 ms;
+    N_As_timeout = 1000 ms;
+    N_Cr_timeout = 1000 ms;
+    configurable_frames {
+      SRS_LampCmd;
+      SRS_ChimeCmd;
+      SeatDrv_Status;
+      SeatDrv_Keys;
+    }
+  }
+  SeatPass {
+    LIN_protocol = "2.1";
+    configured_NAD = 0x02;
+    initial_NAD = 0x02;
+    product_id = 0x7FFE, 0x0002, 1;
+    response_error = SeatPass_RespError;
+    P2_min = 50 ms;
+    ST_min = 0 ms;
+    N_As_timeout = 1000 ms;
+    N_Cr_timeout = 1000 ms;
+    configurable_frames {
+      SRS_LampCmd;
+      SRS_ZeroCalibCmd;
+      SeatPass_Status;
+      SeatDrv_Keys;
+    }
+  }
+}
+
+/* what a DBC does not have: on LIN only the master starts a frame, so somebody has to write down when */
+Schedule_tables {
+  Normal {
+    SRS_LampCmd delay 10 ms;
+    SeatDrv_Status delay 10 ms;
+    SeatPass_Status delay 10 ms;
+    SRS_Event delay 10 ms;
+    SeatDrv_Keys delay 10 ms;
+  }
+  Fast {                                      /* a crash may be coming: the occupants every 20 ms */
+    SeatPass_Status delay 10 ms;
+    SeatDrv_Status delay 10 ms;
+  }
+}
+
+Signal_encoding_types {
+  Enc_Buckle {
+    logical_value, 0, "open";
+    logical_value, 1, "latched";
+    logical_value, 2, "sensor fault";
+    logical_value, 3, "unknown";
+  }
+  Enc_Lamp {
+    logical_value, 0, "off";
+    logical_value, 1, "on";
+    logical_value, 2, "blinking";
+  }
+  Enc_OccupantClass {
+    logical_value, 0, "empty";
+    logical_value, 1, "child seat";
+    logical_value, 2, "small adult";
+    logical_value, 3, "adult";
+    logical_value, 7, "unknown";
+  }
+  Enc_Weight {
+    physical_value, 0, 1000, 0.2, 0, "kg";
+    logical_value, 1023, "unknown";
+  }
+  Enc_Position {
+    physical_value, 0, 250, 1, 0, "mm";
+    logical_value, 255, "unknown";
+  }
+}
+
+Signal_representation {
+  Enc_Buckle: SeatDrv_Buckle, SeatPass_Buckle;
+  Enc_Lamp: Srs_BeltLampDrv, Srs_BeltLampPass;
+  Enc_OccupantClass: SeatPass_OccupantClass;
+  Enc_Weight: SeatPass_Weight;
+  Enc_Position: SeatDrv_Position;
+}
