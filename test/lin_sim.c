@@ -30,11 +30,11 @@ static void tell_ecu(const char *const *lines)
     }
 }
 
-static const char *const Frames[] = { "HELLO 1 ECU", NULL };
+static const char *const Frames[] = { "HELLO 2 ECU", NULL };
 static const char *const Srs[] = {
-    "OPEN 19200 MASTER", "FRAME 10 2 E", "FRAME 20 2 E", "FRAME 21 4 E", "FRAME 22 1 E", "PUB 10 8000",
-    "SLOT 1 10 10", "SLOT 1 20 10", "SLOT 1 21 10", "SLOT 1 - 10", "SLOT 1 22 10", "RUN 1", NULL };
-static const char *const SeatPass[] = { "OPEN 19200 SLAVE", "FRAME 21 4 E", "PUB 21 0D5E0100", NULL };
+    "OPEN 19200 MASTER", "FRAME 10 2 E", "FRAME 11 1 E", "FRAME 12 1 E", "FRAME 20 2 E", "FRAME 21 4 E", "FRAME 22 1 E", "PUB 10 80F0",
+    "SLOT 1 10 10", "SLOT 1 20 10", "SLOT 1 21 10", "SLOT 1 - 10 11,12", "SLOT 1 22 10", "RUN 1", NULL };
+static const char *const SeatPass[] = { "OPEN 19200 SLAVE", "FRAME 21 4 E", "PUB 21 6D5EFDFF", NULL };
 
 static uint64_t real_us(void)
 {
@@ -60,7 +60,7 @@ int main(int argc, char **argv)
     W.now = 1000000u;
     wire_add(&W, &AdapterNode, &Adapter, 19200u);
     lin_init(&Adapter, &Wire_Port, &AdapterNode);
-    proto_init(&AdapterProto, &Adapter, "SIM", "0.1", NULL, NULL);
+    proto_init(&AdapterProto, &Adapter, "SIM", "0.2", NULL, NULL);
     if (argc > 1) {
         wire_add(&W, &EcuNode, &Ecu, 19200u);
         lin_init(&Ecu, &Wire_Port, &EcuNode);

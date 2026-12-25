@@ -14,15 +14,16 @@
 #define LIN_TABLES      8u
 #define LIN_SLOTS       32u
 #define LIN_EVENTS      256u
-#define LIN_ID_NONE     0xFFu            /* a sporadic slot */
+#define LIN_SLOT_MAX_US 60000000u
+#define LIN_SPORADIC    16u              /* frames that can share one sporadic slot */
+#define LIN_ID_NONE     0xFFu
 #define LIN_BAUD_MIN    1000u
 #define LIN_BAUD_MAX    20000u
 
 typedef enum { LIN_MON, LIN_SLAVE, LIN_MASTER } lin_role_t;
 
 typedef enum {
-    LIN_OK, LIN_ERR_STATE, LIN_ERR_ROLE, LIN_ERR_RANGE, LIN_ERR_UNKNOWN, LIN_ERR_FULL, LIN_ERR_BUSY,
-    LIN_WAIT                             /* lin_run: still listening for another master, ask again */
+    LIN_OK, LIN_ERR_STATE, LIN_ERR_ROLE, LIN_ERR_RANGE, LIN_ERR_UNKNOWN, LIN_ERR_FULL, LIN_ERR_BUSY
 } lin_ret_t;
 
 typedef enum { LIN_EV_RX, LIN_EV_WAKEUP, LIN_EV_ASLEEP_CMD, LIN_EV_ASLEEP_IDLE, LIN_EV_CONFLICT, LIN_EV_NOBUS } lin_event_type_t;
@@ -55,7 +56,12 @@ typedef struct {
     uint8_t data[8];
 } lin_frame_t;
 
-typedef struct { uint8_t id; uint16_t ms; } lin_slot_t;
+typedef struct {
+    uint32_t us;
+    bool     sporadic;                   /* sends the first of its frames that is waiting */
+    uint8_t  n;
+    uint8_t  id[LIN_SPORADIC];
+} lin_slot_t;
 
 typedef enum { ST_IDLE, ST_SYNC, ST_PID, ST_DATA } lin_state_t;
 typedef enum { HDR_NONE, HDR_BREAK, HDR_DELIMITER, HDR_SYNC, HDR_PID } lin_header_t;
@@ -95,7 +101,8 @@ typedef struct {
     uint64_t header;                     /* last header of anybody, 0 = none */
     uint64_t low_until;                  /* our wake-up pulse, 0 = none */
     uint64_t deaf_until;                 /* its echo */
-    uint64_t hold_until;                 /* no header before that: the slaves are starting */
+    uint64_t hold_until;                 /* no header before that: we listen, or the slaves are starting */
+    bool     unsure;                     /* nothing heard since lin_open: the slaves may sleep */
 
     /* master */
     lin_slot_t slot[LIN_TABLES][LIN_SLOTS];
@@ -104,8 +111,9 @@ typedef struct {
     uint8_t    idx;
     uint64_t   next_slot;
     bool       sleep_req, sleep_frame;
-    uint8_t    once[64];
-    uint8_t    onces;
+    bool       wake_after;               /* lin_wake came while the go-to-sleep command was on the wire */
+    uint64_t   once;                     /* sporadic frames that wait, one bit for each ID */
+    bool       once_frame;               /* the frame on the wire is one of them */
 
     /* to the PC */
     lin_event_t ev[LIN_EVENTS];
@@ -128,7 +136,7 @@ void      lin_close(lin_t *l);
 lin_ret_t lin_declare(lin_t *l, uint8_t id, uint8_t len, bool enhanced);
 lin_ret_t lin_publish(lin_t *l, uint8_t id, const uint8_t *data, uint8_t len);
 lin_ret_t lin_unpublish(lin_t *l, uint8_t id);
-lin_ret_t lin_add_slot(lin_t *l, uint8_t table, uint8_t id, uint32_t ms);
+lin_ret_t lin_add_slot(lin_t *l, uint8_t table, const lin_slot_t *slot);
 lin_ret_t lin_clear(lin_t *l, uint8_t table);
 lin_ret_t lin_run(lin_t *l, uint8_t table, uint64_t now);
 lin_ret_t lin_once(lin_t *l, uint8_t id);

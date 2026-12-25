@@ -5,7 +5,7 @@
 #include "lin.h"
 #include <stddef.h>
 
-#define PROTO_VERSION   "1"
+#define PROTO_VERSION   "2"
 #define PROTO_LINE      128u             /* longest line, without its end */
 #define PROTO_OUT       8192u
 #define PROTO_WATCHDOG  2000000u         /* us without a line from the PC: the channel is closed */
@@ -22,7 +22,6 @@ typedef struct {
     char     line[PROTO_LINE + 1u];
     size_t   len;
     bool     too_long;
-    uint8_t  pending_run;                /* RUN waits for the end of the listening time, 0 = no */
 
     char     out[PROTO_OUT];             /* ring: lines for the PC */
     size_t   head, count;
@@ -30,7 +29,7 @@ typedef struct {
 
 void proto_init(proto_t *p, lin_t *lin, const char *model, const char *firmware, void (*lock)(void), void (*unlock)(void));
 
-/* TRUE: another character may be fed. FALSE: the answer to the last line is still to come, or the PC does not read. */
+/* TRUE: another character may be fed. FALSE: the PC does not read, there is no room for an answer. */
 bool proto_ready(const proto_t *p);
 void proto_feed(proto_t *p, char c, uint64_t now);
 

@@ -24,7 +24,7 @@ class Tool(unittest.TestCase):
     def test_check(self):
         code, out = self.run_tool([], "check")
         self.assertEqual(code, 0)
-        self.assertIn("WELCOME 1 SIM", out)
+        self.assertIn("WELCOME 2 SIM", out)
 
     def test_wire(self):
         code, out = self.run_tool([], "wire")
@@ -34,7 +34,7 @@ class Tool(unittest.TestCase):
 
     def test_slave_for_a_master(self):
         _, out = self.run_tool(["srs"], "slave", "--seconds", "1.5")
-        self.assertRegex(out, r"10 SRS_LampCmd +OK +BUS  8000\n.*20 SeatDrv_Status +OK +OWN  0178\n.*21 SeatPass_Status +OK +OWN  0D5E0100\n.*22 SeatDrv_Keys +OK +OWN  00")
+        self.assertRegex(out, r"10 SRS_LampCmd +OK +BUS  80F0\n.*20 SeatDrv_Status +OK +OWN  7D78\n.*21 SeatPass_Status +OK +OWN  6D5EFDFF\n.*22 SeatDrv_Keys +OK +OWN  F8")
         self.assertNotIn("NORESP", out.split("SeatDrv_Keys", 1)[1])
 
     def test_monitor(self):
@@ -44,7 +44,7 @@ class Tool(unittest.TestCase):
     def test_master_for_a_slave(self):
         code, out = self.run_tool(["seatpass"], "master", "--seconds", "1")
         self.assertEqual(code, 0, out)
-        self.assertRegex(out, r"21 SeatPass_Status +OK +BUS  0D5E0100")
+        self.assertRegex(out, r"21 SeatPass_Status +OK +BUS  6D5EFDFF")
         self.assertIn("ASLEEP", out)
 
 

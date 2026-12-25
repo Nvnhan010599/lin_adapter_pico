@@ -7,7 +7,7 @@
 #define LIN_PIN_RX      5u               /* [7] <- RXD, 3.3 V! */
 #define LIN_PIN_SLP_N   6u               /* [9] -> SLP_N: high = awake */
 
-#define FIRMWARE        "0.1"
+#define FIRMWARE        "0.2"
 #define MODEL           "PICO2W"
 
 #endif

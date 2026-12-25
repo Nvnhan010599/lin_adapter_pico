@@ -6,7 +6,7 @@ Connects a PC to a LIN bus over USB. It is a **monitor**, a **slave** or a **mas
 PC ── USB (COM port) ── Pico 2 W ── TJA1021 ══ LIN ══ ECU
 ```
 
-**State:** version 0.1. Tested on the PC with a bus that is simulated bit by bit; **not yet tried on a real Pico or a real bus**.
+**State:** version 0.2. Tested on the PC with a bus that is simulated bit by bit; **not yet tried on a real Pico or a real bus**.
 
 ## 1. Wiring
 | Pico 2 W | TJA1021 | |

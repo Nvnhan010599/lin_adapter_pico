@@ -68,6 +68,18 @@ bool lin_event(lin_t *l, lin_event_t *ev, uint32_t *lost)
     return true;
 }
 
+static void end_frame(lin_t *l, bool ok)
+{
+    if (l->once_frame && !ok && l->frame[l->id].pub) {
+        l->once |= 1ull << l->id;        /* a sporadic frame waits until it was sent without error */
+    }
+    l->st          = ST_IDLE;
+    l->hdr         = HDR_NONE;
+    l->sending     = false;
+    l->sleep_frame = false;
+    l->once_frame  = false;
+}
+
 /* The frame is over */
 static void report(lin_t *l, lin_result_t result, uint8_t id, char cs, uint8_t len)
 {
@@ -78,10 +90,7 @@ static void report(lin_t *l, lin_result_t result, uint8_t id, char cs, uint8_t l
     e->own    = l->sending;
     e->len    = len;
     memcpy(e->data, l->rx, len);
-    l->st      = ST_IDLE;
-    l->hdr     = HDR_NONE;
-    l->sending = false;
-    l->sleep_frame = false;
+    end_frame(l, result == LIN_RES_OK);
 }
 
 static void no_bus(lin_t *l, uint64_t now)
@@ -90,10 +99,7 @@ static void no_bus(lin_t *l, uint64_t now)
         l->nobus = true;
         (void)new_event(l, LIN_EV_NOBUS, now);
     }
-    l->st      = ST_IDLE;
-    l->hdr     = HDR_NONE;
-    l->sending = false;
-    l->sleep_frame = false;
+    end_frame(l, false);
 }
 
 /* ------------------------------ the response ------------------------------ */
@@ -126,8 +132,6 @@ static void complete(lin_t *l, uint64_t now)
     report(l, res, l->id, cs, len);
     if (sleep) {
         l->asleep = true;
-        l->cur    = 0u;
-        l->req    = 0u;
         (void)new_event(l, LIN_EV_ASLEEP_CMD, now);
     }
 }
@@ -241,11 +245,8 @@ static void break_received(lin_t *l, uint64_t now)
     } else if (l->st == ST_DATA) {
         incomplete(l, now);
     } else {
-        /* no frame to finish */
+        end_frame(l, false);             /* perhaps our own header: another node was faster */
     }
-    l->hdr        = HDR_NONE;
-    l->sending    = false;
-    l->sleep_frame = false;
     l->own_header = false;
     l->n          = 0u;
     l->st         = ST_SYNC;
@@ -271,11 +272,12 @@ static void sync_received(lin_t *l, uint8_t byte, bool error, uint64_t now)
         return;
     }
     l->foreign = now;
+    l->unsure  = false;
     if ((l->role == LIN_MASTER) && ((l->cur != 0u) || (l->req != 0u) || l->sleep_req)) {
         l->cur       = 0u;               /* two masters: give way */
         l->req       = 0u;
         l->sleep_req = false;
-        l->onces     = 0u;
+        l->once      = 0u;
         (void)new_event(l, LIN_EV_CONFLICT, l->ts);
     }
 }
@@ -322,26 +324,38 @@ void lin_rx(lin_t *l, uint8_t byte, bool brk, bool error, uint64_t now)
 }
 
 /* ------------------------------ the schedule of the master ------------------------------ */
-static uint8_t take_once(lin_t *l)
+static void send_pulse(lin_t *l, uint64_t now)
 {
-    if (l->onces == 0u) {
-        return LIN_ID_NONE;
+    l->port->low(l->ctx, true);
+    l->low_until  = now + WAKE_PULSE_US;
+    l->deaf_until = l->low_until + bits(l, 12u);
+    if (l->hold_until < l->low_until + WAKE_START_US) {
+        l->hold_until = l->low_until + WAKE_START_US;
     }
-    uint8_t id = l->once[0];
-    l->onces--;
-    memmove(&l->once[0], &l->once[1], l->onces);
-    return id;
+    l->activity   = now;
+    l->asleep     = false;
+    l->unsure     = false;
+}
+
+/* the frame of a slot, LIN_ID_NONE if there is none */
+static uint8_t frame_of(lin_t *l, const lin_slot_t *s)
+{
+    if (!s->sporadic) {
+        return s->id[0];
+    }
+    for (uint8_t i = 0u; i < s->n; i++) {        /* LIN 2.2A, 2.3.3.3: the first of the list has priority */
+        if ((l->once & (1ull << s->id[i])) != 0u) {
+            l->once &= ~(1ull << s->id[i]);
+            l->once_frame = true;
+            return s->id[i];
+        }
+    }
+    return LIN_ID_NONE;
 }
 
 static void master_step(lin_t *l, uint64_t now)
 {
-    if (now < l->hold_until) {
-        return;
-    }
-    if ((l->cur != 0u) && (now < l->next_slot)) {
-        return;
-    }
-    if (l->hdr != HDR_NONE) {
+    if ((now < l->hold_until) || ((l->cur != 0u) && (now < l->next_slot)) || (l->hdr != HDR_NONE)) {
         return;
     }
     if (l->st == ST_DATA) {
@@ -351,17 +365,24 @@ static void master_step(lin_t *l, uint64_t now)
         incomplete(l, now);              /* its slot is over */
     } else if (l->st != ST_IDLE) {
         return;
+    } else {
+        /* the bus is free */
     }
     if (l->sleep_req) {
         l->sleep_req   = false;
         l->sleep_frame = true;
-        l->cur         = 0u;
-        l->req         = 0u;
+        l->cur         = 0u;             /* req stays: a lin_run after lin_sleep starts when the bus sleeps */
         start_header(l, ID_MASTER_REQ, now);
         return;
     }
     if (l->req != l->cur) {
-        l->next_slot = (l->cur == 0u) ? now : l->next_slot;
+        if (l->cur == 0u) {
+            if (l->asleep || l->unsure) {
+                send_pulse(l, now);
+                return;
+            }
+            l->next_slot = now;
+        }
         l->cur = l->req;
         l->idx = 0u;
     }
@@ -369,13 +390,12 @@ static void master_step(lin_t *l, uint64_t now)
         return;
     }
     const lin_slot_t *s = &l->slot[l->cur - 1u][l->idx];
-    uint64_t len = (uint64_t)s->ms * 1000u;
     l->idx = (uint8_t)((l->idx + 1u) % l->slots[l->cur - 1u]);
-    l->next_slot += len;                 /* from slot to slot, so that small delays do not add up */
+    l->next_slot += s->us;               /* from slot to slot, so that small delays do not add up */
     if (l->next_slot <= now) {
-        l->next_slot = now + len;
+        l->next_slot = now + s->us;
     }
-    uint8_t id = (s->id == LIN_ID_NONE) ? take_once(l) : s->id;
+    uint8_t id = frame_of(l, s);
     if (id != LIN_ID_NONE) {
         start_header(l, id, now);
     }
@@ -405,6 +425,10 @@ void lin_step(lin_t *l, uint64_t now)
         } else {
             l->st = ST_IDLE;             /* a long low without a header: a wake-up pulse on a bus that is awake */
         }
+    }
+    if (l->wake_after && (l->st == ST_IDLE) && (l->hdr == HDR_NONE)) {
+        l->wake_after = false;
+        send_pulse(l, now);
     }
     if (l->role == LIN_MASTER) {
         master_step(l, now);
@@ -439,6 +463,8 @@ lin_ret_t lin_open(lin_t *l, uint32_t baud, lin_role_t role, uint64_t now)
     l->port->set_baud(l->ctx, baud);
     l->port->enable(l->ctx, true);
     l->deaf_until = now + 1000u;         /* the transceiver wakes up */
+    l->hold_until = now + LISTEN_US;     /* a master listens for another one first */
+    l->unsure     = true;
     l->open = true;
     return LIN_OK;
 }
@@ -505,13 +531,7 @@ lin_ret_t lin_unpublish(lin_t *l, uint8_t id)
         return LIN_ERR_UNKNOWN;
     }
     l->frame[id].pub = false;
-    for (uint8_t i = 0u; i < l->onces; i++) {
-        if (l->once[i] == id) {
-            l->onces--;
-            memmove(&l->once[i], &l->once[i + 1u], (size_t)(l->onces - i));
-            break;
-        }
-    }
+    l->once &= ~(1ull << id);
     return LIN_OK;
 }
 
@@ -526,27 +546,32 @@ static lin_ret_t master_table(const lin_t *l, uint8_t table)
     return (table > LIN_TABLES) ? LIN_ERR_RANGE : LIN_OK;
 }
 
-lin_ret_t lin_add_slot(lin_t *l, uint8_t table, uint8_t id, uint32_t ms)
+lin_ret_t lin_add_slot(lin_t *l, uint8_t table, const lin_slot_t *slot)
 {
     lin_ret_t r = master_table(l, table);
     if (r != LIN_OK) {
         return r;
     }
-    if ((table == 0u) || (ms == 0u) || (ms > 65535u) || ((id > 0x3Fu) && (id != LIN_ID_NONE))) {
+    if ((table == 0u) || (slot->us == 0u) || (slot->us > LIN_SLOT_MAX_US)) {
         return LIN_ERR_RANGE;
     }
-    if (id != LIN_ID_NONE) {
-        if (l->frame[id].len == 0u) {
+    for (uint8_t i = 0u; i < slot->n; i++) {
+        if (slot->id[i] > 0x3Fu) {
+            return LIN_ERR_RANGE;
+        }
+        uint8_t len = l->frame[slot->id[i]].len;
+        if (len == 0u) {
             return LIN_ERR_UNKNOWN;
         }
-        if ((uint64_t)ms * 1000u < bits(l, 14u * (34u + 10u * (l->frame[id].len + 1u)) / 10u)) {
-            return LIN_ERR_RANGE;        /* the longest frame would run into the next slot */
+        /* 1.4 times the nominal length: the longest frame must not run into the next slot */
+        if ((uint64_t)slot->us * 10u * l->baud < 14u * (34u + 10u * (len + 1ull)) * 1000000u) {
+            return LIN_ERR_RANGE;
         }
     }
     if (l->slots[table - 1u] >= LIN_SLOTS) {
         return LIN_ERR_FULL;
     }
-    l->slot[table - 1u][l->slots[table - 1u]++] = (lin_slot_t){ id, (uint16_t)ms };
+    l->slot[table - 1u][l->slots[table - 1u]++] = *slot;
     return LIN_OK;
 }
 
@@ -579,9 +604,6 @@ lin_ret_t lin_run(lin_t *l, uint8_t table, uint64_t now)
         if ((l->foreign != 0u) && (now < l->foreign + LISTEN_US)) {
             return LIN_ERR_BUSY;
         }
-        if (now < l->t0 + LISTEN_US) {
-            return LIN_WAIT;
-        }
     }
     l->req = table;
     return LIN_OK;
@@ -599,20 +621,27 @@ lin_ret_t lin_once(lin_t *l, uint8_t id)
     if (!l->frame[id].pub) {
         return LIN_ERR_UNKNOWN;
     }
-    for (uint8_t i = 0u; i < l->onces; i++) {
-        if (l->once[i] == id) {
-            return LIN_OK;               /* waiting already: it will carry the newest data */
+    for (uint8_t t = 0u; t < LIN_TABLES; t++) {
+        for (uint8_t k = 0u; k < l->slots[t]; k++) {
+            const lin_slot_t *s = &l->slot[t][k];
+            if (s->sporadic && (memchr(s->id, id, s->n) != NULL)) {
+                l->once |= 1ull << id;
+                return LIN_OK;
+            }
         }
     }
-    l->once[l->onces++] = id;            /* 64 places for 64 IDs */
-    return LIN_OK;
+    return LIN_ERR_UNKNOWN;              /* no slot could ever send it */
 }
 
 lin_ret_t lin_sleep(lin_t *l)
 {
     lin_ret_t r = master_table(l, 0u);
     if (r == LIN_OK) {
-        l->sleep_req = true;
+        l->once       = 0u;
+        l->once_frame = false;
+        l->req        = 0u;
+        l->wake_after = false;
+        l->sleep_req  = !l->asleep;      /* a header would wake it up */
     }
     return r;
 }
@@ -625,15 +654,18 @@ lin_ret_t lin_wake(lin_t *l, uint64_t now)
     if (l->role == LIN_MON) {
         return LIN_ERR_ROLE;
     }
+    if (l->sleep_req) {
+        l->sleep_req = false;            /* not sent yet: stay awake */
+        return LIN_OK;
+    }
+    if (l->sleep_frame) {
+        l->wake_after = true;            /* too late to stop it */
+        return LIN_OK;
+    }
     bool awake = (l->st != ST_IDLE) || (l->hdr != HDR_NONE) || (l->low_until != 0u) ||
                  (!l->asleep && (l->header != 0u) && (now < l->header + WAKE_START_US));
     if (!awake) {
-        l->port->low(l->ctx, true);
-        l->low_until  = now + WAKE_PULSE_US;
-        l->deaf_until = l->low_until + bits(l, 12u);
-        l->hold_until = l->low_until + WAKE_START_US;
-        l->activity   = now;
-        l->asleep     = false;
+        send_pulse(l, now);
     }
     return LIN_OK;
 }

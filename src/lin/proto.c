@@ -4,7 +4,7 @@
 #include <stdio.h>
 #include <string.h>
 
-#define MAX_WORDS   5u
+#define MAX_WORDS   6u
 #define REPLY_ROOM  256u                 /* a line is only read when its answer is sure to fit */
 
 static void lock(proto_t *p)   { if (p->lock != NULL)   { p->lock(); } }
@@ -126,7 +126,7 @@ static size_t split(char *line, char *w[MAX_WORDS])
 }
 
 /* ------------------------------ commands ------------------------------ */
-typedef enum { SYNTAX = 100, SILENT } more_t;    /* besides lin_ret_t; SILENT: answered already, or later */
+typedef enum { SYNTAX = 100, SILENT } more_t;    /* besides lin_ret_t; SILENT: answered already */
 
 static int cmd_hello(proto_t *p, char **w, uint64_t now)
 {
@@ -210,23 +210,52 @@ static bool read_table(const char *s, uint8_t *table)
     return true;
 }
 
+/* milliseconds, with one decimal if needed: 10 or 7.5 */
+static bool read_ms(const char *s, uint32_t *us)
+{
+    char        whole[10];
+    const char *dot = strchr(s, '.');
+    size_t      n   = (dot != NULL) ? (size_t)(dot - s) : strlen(s);
+    uint32_t    ms, tenth = 0u;
+    if ((n > 5u) || ((dot != NULL) && ((strlen(dot) != 2u) || !read_dec(dot + 1, &tenth)))) {
+        return false;
+    }
+    memcpy(whole, s, n);
+    whole[n] = '\0';
+    if (!read_dec(whole, &ms)) {
+        return false;
+    }
+    *us = ms * 1000u + tenth * 100u;
+    return true;
+}
+
+/* SLOT <table> <id> <ms>   or   SLOT <table> - <ms> [<id>,<id>...] */
 static int cmd_slot(proto_t *p, char **w, uint64_t now)
 {
-    uint8_t  table, id = LIN_ID_NONE;
-    uint32_t ms;
+    uint8_t    table;
+    lin_slot_t slot = { .sporadic = (strcmp(w[2], "-") == 0) };
     (void)now;
-    if (!read_table(w[1], &table) || !read_dec(w[3], &ms)) {
+    if (!read_table(w[1], &table) || !read_ms(w[3], &slot.us) || (!slot.sporadic && (w[4] != NULL))) {
         return SYNTAX;
     }
-    if (strcmp(w[2], "-") != 0) {
-        if (!read_id(w[2], &id)) {
+    if (!slot.sporadic) {
+        slot.n = 1u;
+        return read_id(w[2], &slot.id[0]) ? (int)lin_add_slot(p->lin, table, &slot) : (int)SYNTAX;
+    }
+    for (char *s = w[4]; s != NULL;) {
+        char *comma = strchr(s, ',');
+        if (comma != NULL) {
+            *comma++ = '\0';
+        }
+        if (slot.n == LIN_SPORADIC) {
+            return LIN_ERR_FULL;
+        }
+        if (!read_id(s, &slot.id[slot.n++])) {
             return SYNTAX;
         }
-        if (id > 0x3Fu) {
-            return LIN_ERR_RANGE;        /* FF would be the sporadic slot */
-        }
+        s = comma;
     }
-    return lin_add_slot(p->lin, table, id, ms);
+    return lin_add_slot(p->lin, table, &slot);
 }
 
 static int cmd_clear(proto_t *p, char **w, uint64_t now)
@@ -239,15 +268,7 @@ static int cmd_clear(proto_t *p, char **w, uint64_t now)
 static int cmd_run(proto_t *p, char **w, uint64_t now)
 {
     uint8_t table;
-    if (!read_table(w[1], &table)) {
-        return SYNTAX;
-    }
-    lin_ret_t r = lin_run(p->lin, table, now);
-    if (r == LIN_WAIT) {
-        p->pending_run = table;
-        return SILENT;
-    }
-    return r;
+    return read_table(w[1], &table) ? (int)lin_run(p->lin, table, now) : (int)SYNTAX;
 }
 
 static int cmd_once(proto_t *p, char **w, uint64_t now)
@@ -272,31 +293,38 @@ static int cmd_wake(proto_t *p, char **w, uint64_t now)
 static int cmd_ping(proto_t *p, char **w, uint64_t now)
 {
     (void)w;
-    put(p, "PONG %llu", p->lin->open ? (unsigned long long)(now - p->lin->t0) : 0ull);
+    if (p->lin->open) {
+        put(p, "PONG %llu", (unsigned long long)(now - p->lin->t0));
+    } else {
+        put(p, "PONG -");
+    }
     return SILENT;
 }
 
 static const struct {
     const char *name;
-    uint8_t     words;
+    uint8_t     words, optional;
     bool        locks;                   /* takes the lock itself */
     int       (*run)(proto_t *p, char **w, uint64_t now);
 } Commands[] = {
-    { "HELLO", 3u, true,  cmd_hello }, { "OPEN",  3u, false, cmd_open },  { "CLOSE", 1u, false, cmd_close },
-    { "PING",  1u, false, cmd_ping },  { "FRAME", 4u, false, cmd_frame }, { "PUB",   3u, false, cmd_pub },
-    { "UNPUB", 2u, false, cmd_unpub }, { "SLOT",  4u, false, cmd_slot },  { "CLEAR", 2u, false, cmd_clear },
-    { "RUN",   2u, false, cmd_run },   { "ONCE",  2u, false, cmd_once },  { "SLEEP", 1u, false, cmd_sleep },
-    { "WAKE",  1u, false, cmd_wake },
+    { "HELLO", 3u, 0u, true,  cmd_hello }, { "OPEN",  3u, 0u, false, cmd_open },  { "CLOSE", 1u, 0u, false, cmd_close },
+    { "PING",  1u, 0u, false, cmd_ping },  { "FRAME", 4u, 0u, false, cmd_frame }, { "PUB",   3u, 0u, false, cmd_pub },
+    { "UNPUB", 2u, 0u, false, cmd_unpub }, { "SLOT",  4u, 1u, false, cmd_slot },  { "CLEAR", 2u, 0u, false, cmd_clear },
+    { "RUN",   2u, 0u, false, cmd_run },   { "ONCE",  2u, 0u, false, cmd_once },  { "SLEEP", 1u, 0u, false, cmd_sleep },
+    { "WAKE",  1u, 0u, false, cmd_wake },
 };
 
 static void execute(proto_t *p, uint64_t now)
 {
+    if (p->line[0] == '\0' && !p->too_long) {
+        return;                          /* an empty line: a PC ends the half line of another one with it */
+    }
     char  *w[MAX_WORDS] = { NULL };
     size_t n = split(p->line, w);
     for (size_t i = 0u; i < sizeof(Commands) / sizeof(Commands[0]); i++) {
         if ((p->line[0] != '\0') && (strcmp(p->line, Commands[i].name) == 0)) {      /* split has cut off the first word */
             int r = SYNTAX;
-            if (!p->too_long && (n == Commands[i].words)) {
+            if (!p->too_long && (n >= Commands[i].words) && (n <= (size_t)Commands[i].words + Commands[i].optional)) {
                 if (!Commands[i].locks) { lock(p); }
                 r = Commands[i].run(p, w, now);
                 if (!Commands[i].locks) { unlock(p); }
@@ -317,7 +345,7 @@ static void execute(proto_t *p, uint64_t now)
 /* ------------------------------ input ------------------------------ */
 bool proto_ready(const proto_t *p)
 {
-    return (p->pending_run == 0u) && (PROTO_OUT - p->count >= REPLY_ROOM);
+    return PROTO_OUT - p->count >= REPLY_ROOM;
 }
 
 void proto_feed(proto_t *p, char c, uint64_t now)
@@ -367,21 +395,10 @@ static void put_event(proto_t *p, const lin_event_t *e)
 
 void proto_poll(proto_t *p, uint64_t now)
 {
-    if (p->pending_run != 0u) {
-        lock(p);
-        lin_ret_t r = lin_run(p->lin, p->pending_run, now);
-        unlock(p);
-        if (r != LIN_WAIT) {
-            p->pending_run = 0u;
-            p->last_line   = now;        /* the PC could not say anything meanwhile */
-            answer(p, "RUN", r);
-        }
-    } else if (now >= p->last_line + PROTO_WATCHDOG) {
+    if (now >= p->last_line + PROTO_WATCHDOG) {
         lock(p);
         lin_close(p->lin);
         unlock(p);
-    } else {
-        /* the PC is there */
     }
     while (PROTO_OUT - p->count >= 2u * REPLY_ROOM) {        /* leaves room for an answer */
         lin_event_t e;
@@ -408,12 +425,11 @@ void proto_disconnect(proto_t *p)
     p->lin->ev_count = 0u;
     p->lin->ev_lost  = 0u;
     unlock(p);
-    p->hello       = false;
-    p->len         = 0u;
-    p->too_long    = false;
-    p->pending_run = 0u;
-    p->head        = 0u;
-    p->count       = 0u;
+    p->hello    = false;
+    p->len      = 0u;
+    p->too_long = false;
+    p->head     = 0u;
+    p->count    = 0u;
 }
 
 void proto_init(proto_t *p, lin_t *lin, const char *model, const char *firmware, void (*lock_fn)(void), void (*unlock_fn)(void))

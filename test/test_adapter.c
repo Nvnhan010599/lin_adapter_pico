@@ -132,7 +132,7 @@ static void frames(adapter_t *a)
 static void open_as(adapter_t *a, const char *role)
 {
     char line[40];
-    ASK(a, "HELLO 1 test", "WELCOME 1 SIM 0.0");
+    ASK(a, "HELLO 2 test", "WELCOME 2 SIM 0.0");
     sprintf(line, "OPEN 19200 %s", role);
     ASK(a, line, "OK OPEN");
     frames(a);
@@ -143,7 +143,7 @@ static void normal_table(adapter_t *a)
     ASK(a, "SLOT 1 10 10", "OK SLOT");
     ASK(a, "SLOT 1 20 10", "OK SLOT");
     ASK(a, "SLOT 1 21 10", "OK SLOT");
-    ASK(a, "SLOT 1 - 10", "OK SLOT");
+    ASK(a, "SLOT 1 - 10 11,12", "OK SLOT");
     ASK(a, "SLOT 1 22 10", "OK SLOT");
     ASK(a, "SLOT 2 21 10", "OK SLOT");
     ASK(a, "SLOT 2 20 10", "OK SLOT");
@@ -177,10 +177,12 @@ static void test_protocol(void)
 {
     start(false, false);
     ASK(&A, "OPEN 19200 MON", "ERR OPEN STATE");
-    ASK(&A, "HELLO 2 x", "ERR HELLO VERSION");
+    ASK(&A, "HELLO 1 x", "ERR HELLO VERSION");
     ASK(&A, "OPEN 19200 MON", "ERR OPEN STATE");
-    ASK(&A, "HELLO 1 CANStudio\r", "WELCOME 1 SIM 0.0");
-    ASK(&A, "PING", "PONG T");
+    ASK(&A, "HELLO 2 CANStudio\r", "WELCOME 2 SIM 0.0");
+    ASK(&A, "PING", "PONG -");
+    ASK(&A, "", "");
+    ASK(&A, "\r", "");
     ASK(&A, "PUB 10 00", "ERR PUB STATE");
     ASK(&A, "FRAME 10 2 E", "ERR FRAME STATE");
     ASK(&A, "RUN 1", "ERR RUN STATE");
@@ -200,16 +202,16 @@ static void test_protocol(void)
     ASK(&A, "FRAME 10 2 E ", "ERR FRAME SYNTAX");
     ASK(&A, "FRAME  10 2 E", "ERR FRAME SYNTAX");
     ASK(&A, "FRAME 10 2 E 1 2 3", "ERR FRAME SYNTAX");
-    ASK(&A, "PUB 10 8000", "OK PUB");
+    ASK(&A, "PUB 10 80F0", "OK PUB");
     ASK(&A, "PUB 10 80", "ERR PUB RANGE");
-    ASK(&A, "PUB 10 80001", "ERR PUB SYNTAX");
+    ASK(&A, "PUB 10 80F01", "ERR PUB SYNTAX");
     ASK(&A, "PUB 10 80G0", "ERR PUB SYNTAX");
     ASK(&A, "PUB 10 001122334455667788", "ERR PUB SYNTAX");
     ASK(&A, "PUB 11 80", "ERR PUB UNKNOWN");
     ASK(&A, "FRAME 10 3 E", "OK FRAME");                 /* the data has the wrong length now */
     ASK(&A, "UNPUB 10", "ERR UNPUB UNKNOWN");
     ASK(&A, "FRAME 10 2 E", "OK FRAME");
-    ASK(&A, "PUB 10 8000", "OK PUB");
+    ASK(&A, "PUB 10 80F0", "OK PUB");
     ASK(&A, "UNPUB 10", "OK UNPUB");
     ASK(&A, "UNPUB 10", "ERR UNPUB UNKNOWN");
     ASK(&A, "ONCE 10", "ERR ONCE UNKNOWN");
@@ -217,11 +219,24 @@ static void test_protocol(void)
     ASK(&A, "SLOT 9 10 10", "ERR SLOT RANGE");
     ASK(&A, "SLOT 1 FF 10", "ERR SLOT RANGE");
     ASK(&A, "SLOT 1 11 10", "ERR SLOT UNKNOWN");
-    ASK(&A, "SLOT 1 10 4", "ERR SLOT RANGE");          /* 1.4 x 64 bits = 4.7 ms */
-    ASK(&A, "SLOT 1 10 5", "OK SLOT");
+    ASK(&A, "SLOT 1 10 4.6", "ERR SLOT RANGE");        /* 1.4 x 64 bits = 4.67 ms */
+    ASK(&A, "SLOT 1 10 4.7", "OK SLOT");
+    ASK(&A, "SLOT 1 10 7.55", "ERR SLOT SYNTAX");
+    ASK(&A, "SLOT 1 10 7.", "ERR SLOT SYNTAX");
+    ASK(&A, "SLOT 1 10 .5", "ERR SLOT SYNTAX");
+    ASK(&A, "SLOT 1 10 60001", "ERR SLOT RANGE");
+    ASK(&A, "SLOT 1 10 10 10", "ERR SLOT SYNTAX");
+    ASK(&A, "SLOT 1 - 10 10,", "ERR SLOT SYNTAX");
+    ASK(&A, "SLOT 1 - 10 ,10", "ERR SLOT SYNTAX");
+    ASK(&A, "SLOT 1 - 10 10,1", "ERR SLOT SYNTAX");
+    ASK(&A, "SLOT 1 - 10 10,40", "ERR SLOT RANGE");
+    ASK(&A, "SLOT 1 - 10 10,11", "ERR SLOT UNKNOWN");
+    ASK(&A, "SLOT 1 - 4.6 10", "ERR SLOT RANGE");
+    ASK(&A, "SLOT 1 - 10 10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10", "ERR SLOT FULL");
+    ASK(&A, "SLOT 1 - 10 10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10", "OK SLOT");
     ASK(&A, "SLOT 1 - 0", "ERR SLOT RANGE");
     ASK(&A, "SLOT 1 3C 9", "ERR SLOT RANGE");          /* 9.04 ms */
-    ASK(&A, "SLOT 1 3C 10", "OK SLOT");
+    ASK(&A, "SLOT 1 3C 9.1", "OK SLOT");
     ASK(&A, "RUN 2", "ERR RUN UNKNOWN");
     ASK(&A, "RUN 9", "ERR RUN RANGE");
     ASK(&A, "CLEAR 1", "OK CLEAR");
@@ -230,7 +245,6 @@ static void test_protocol(void)
         ASK(&A, "SLOT 8 - 10", "OK SLOT");
     }
     ASK(&A, "SLOT 8 - 10", "ERR SLOT FULL");
-    ASK(&A, "", "ERR ? SYNTAX");
     ASK(&A, "run 1", "ERR ? SYNTAX");
     ASK(&A, "FOO", "ERR ? SYNTAX");
     char longest[300];
@@ -239,18 +253,18 @@ static void test_protocol(void)
     ASK(&A, longest, "ERR ? SYNTAX");
     memcpy(longest, "PING ", 5u);
     ASK(&A, longest, "ERR PING SYNTAX");
-    memcpy(longest, "HELLO 1 ", 8u);
+    memcpy(longest, "HELLO 2 ", 8u);
     ASK(&A, longest, "ERR HELLO SYNTAX");
     ASK(&A, "PING", "PONG T");                           /* and it goes on */
     ASK(&A, "CLOSE", "OK CLOSE");
-    ASK(&A, "PING", "PONG T");
+    ASK(&A, "PING", "PONG -");
     ASK(&A, "OPEN 19200 MON", "OK OPEN");
     ASK(&A, "FRAME 10 2 E", "OK FRAME");
-    ASK(&A, "PUB 10 8000", "ERR PUB ROLE");
+    ASK(&A, "PUB 10 80F0", "ERR PUB ROLE");
     ASK(&A, "WAKE", "ERR WAKE ROLE");
     ASK(&A, "SLEEP", "ERR SLEEP ROLE");
     ASK(&A, "OPEN 19200 SLAVE", "OK OPEN");
-    ASK(&A, "PUB 10 8000", "ERR PUB UNKNOWN");           /* OPEN forgets everything */
+    ASK(&A, "PUB 10 80F0", "ERR PUB UNKNOWN");           /* OPEN forgets everything */
     ASK(&A, "RUN 1", "ERR RUN ROLE");
     ASK(&A, "SLOT 1 - 10", "ERR SLOT ROLE");
     ASK(&A, "ONCE 10", "ERR ONCE ROLE");
@@ -262,10 +276,10 @@ static void both(void)
     start(true, false);
     open_as(&B, "MASTER");
     open_as(&A, "SLAVE");
-    ASK(&A, "PUB 20 03FF", "OK PUB");
-    ASK(&A, "PUB 21 1FFF0300", "OK PUB");
-    ASK(&A, "PUB 22 00", "OK PUB");
-    ASK(&B, "PUB 10 8000", "OK PUB");
+    ASK(&A, "PUB 20 7FFF", "OK PUB");
+    ASK(&A, "PUB 21 7FFFFFFF", "OK PUB");
+    ASK(&A, "PUB 22 F8", "OK PUB");
+    ASK(&B, "PUB 10 80F0", "OK PUB");
     normal_table(&B);
 }
 
@@ -284,27 +298,26 @@ static uint64_t time_of(const adapter_t *a, const char *what, int nth)
 static void test_schedule(void)
 {
     both();
-    uint64_t t = W.now;
+    ASK(&B, "RUN 1", "OK RUN");
+    run_ms(499u);                                        /* listens first */
+    CHECK_STR(heard(&A), "");
+    CHECK(W.level);
+    run_us(1500u);                                       /* nobody knows whether the slaves sleep: a pulse */
+    CHECK(!W.level);
+    run_ms(99u);
+    CHECK_STR(heard(&A), "");
     (void)heard(&B);
-    say(&B, "RUN 1");
-    CHECK_STR(heard(&B), "");                            /* listens first */
-    CHECK(!proto_ready(&B.proto));
-    while (strcmp(heard(&B), "OK RUN") != 0) {
-        run_us(4u);
-        if (W.now > t + 600000u) { CHECK(!"RUN never answered"); return; }
-    }
-    CHECK((W.now - t > 480000u) && (W.now - t < 510000u));
-    (void)heard(&A);
-    run_ms(50u);
-    CHECK_STR(heard(&A), "RX T 10 E OK BUS 8000|RX T 20 E OK OWN 03FF|RX T 21 E OK OWN 1FFF0300|RX T 22 E OK OWN 00");
-    CHECK_STR(heard(&B), "RX T 10 E OK OWN 8000|RX T 20 E OK BUS 03FF|RX T 21 E OK BUS 1FFF0300|RX T 22 E OK BUS 00");
+    run_ms(52u);
+    CHECK_STR(heard(&A), "RX T 10 E OK BUS 80F0|RX T 20 E OK OWN 7FFF|RX T 21 E OK OWN 7FFFFFFF|RX T 22 E OK OWN F8");
+    CHECK_STR(heard(&B), "RX T 10 E OK OWN 80F0|RX T 20 E OK BUS 7FFF|RX T 21 E OK BUS 7FFFFFFF|RX T 22 E OK BUS F8");
+    CHECK((time_of(&B, " 10 E", 0) >= 600000u) && (time_of(&B, " 10 E", 0) < 603000u));
     CHECK(time_of(&B, " 20 E", 0) - time_of(&B, " 10 E", 0) == 10000u);
     CHECK(time_of(&B, " 22 E", 0) - time_of(&B, " 21 E", 0) == 20000u);
 
     /* new data counts from the next header on */
-    ASK(&A, "PUB 21 0D5E0100", "OK PUB");
+    ASK(&A, "PUB 21 6D5EFDFF", "OK PUB");
     run_ms(50u);
-    CHECK(strstr(heard(&B), "RX T 21 E OK BUS 0D5E0100") != NULL);
+    CHECK(strstr(heard(&B), "RX T 21 E OK BUS 6D5EFDFF") != NULL);
 
     /* sporadic */
     ASK(&B, "PUB 12 A5", "OK PUB");
@@ -319,22 +332,27 @@ static void test_schedule(void)
     ASK(&B, "ONCE 12", "OK ONCE");
     ASK(&B, "UNPUB 11", "OK UNPUB");
     run_ms(100u);
-    CHECK(strstr(heard(&A), " 12 E OK BUS A5") != NULL);
+    s = heard(&A);
+    CHECK(strstr(s, " 12 E OK BUS A5") != NULL);
+    CHECK(strstr(s, " 11 ") == NULL);
     ASK(&B, "PUB 11 01", "OK PUB");
     ASK(&B, "ONCE 12", "OK ONCE");
     ASK(&B, "ONCE 11", "OK ONCE");
     run_ms(200u);
     s = heard(&A);
-    CHECK(strstr(s, "RX T 21 E OK OWN 0D5E0100|RX T 12 E OK BUS A5|RX T 22") != NULL);
-    CHECK(strstr(s, "RX T 21 E OK OWN 0D5E0100|RX T 11 E OK BUS 01|RX T 22") != NULL);
-    CHECK(strstr(s, "RX T 21 E OK OWN 0D5E0100|RX T 22") != NULL);       /* only once each */
+    CHECK((strstr(s, " 11 E") != NULL) && (strstr(s, " 12 E") > strstr(s, " 11 E")));     /* the first of the list, not the first asked for */
+    CHECK(strstr(s, "RX T 21 E OK OWN 6D5EFDFF|RX T 12 E OK BUS A5|RX T 22") != NULL);
+    CHECK(strstr(s, "RX T 21 E OK OWN 6D5EFDFF|RX T 11 E OK BUS 01|RX T 22") != NULL);
+    CHECK(strstr(s, "RX T 21 E OK OWN 6D5EFDFF|RX T 22") != NULL);       /* only once each */
+
+    ASK(&B, "ONCE 10", "ERR ONCE UNKNOWN");              /* in no sporadic slot */
 
     /* another table, at the border of a slot */
     ASK(&B, "CLEAR 1", "ERR CLEAR STATE");
     ASK(&B, "RUN 2", "OK RUN");
     run_ms(100u);
     s = heard(&A);
-    CHECK(strstr(s, "21 E OK OWN 0D5E0100|RX T 20 E OK OWN 03FF|RX T 21 E OK OWN 0D5E0100|RX T 20") != NULL);
+    CHECK(strstr(s, "21 E OK OWN 6D5EFDFF|RX T 20 E OK OWN 7FFF|RX T 21 E OK OWN 6D5EFDFF|RX T 20") != NULL);
     ASK(&B, "RUN 0", "OK RUN");
     run_ms(20u);
     (void)heard(&A);
@@ -356,20 +374,20 @@ static void test_missing_slave(void)
 {
     both();
     say(&B, "RUN 1");
-    run_ms(600u);
+    run_ms(700u);
     ASK(&A, "UNPUB 21", "OK UNPUB");
     run_ms(55u);
     (void)heard(&A); (void)heard(&B);
     run_ms(100u);
-    CHECK(strstr(heard(&B), "RX T 20 E OK BUS 03FF|RX T 21 E NORESP BUS -|RX T 22 E OK BUS 00") != NULL);
-    CHECK(strstr(heard(&A), "RX T 20 E OK OWN 03FF|RX T 21 E NORESP BUS -|RX T 22 E OK OWN 00") != NULL);
+    CHECK(strstr(heard(&B), "RX T 20 E OK BUS 7FFF|RX T 21 E NORESP BUS -|RX T 22 E OK BUS F8") != NULL);
+    CHECK(strstr(heard(&A), "RX T 20 E OK OWN 7FFF|RX T 21 E NORESP BUS -|RX T 22 E OK OWN F8") != NULL);
 }
 
 static void test_sleep(void)
 {
     both();
     say(&B, "RUN 1");
-    run_ms(600u);
+    run_ms(700u);
     (void)heard(&A); (void)heard(&B);
     ASK(&B, "FRAME 3C 2 E", "OK FRAME");                 /* the command does not depend on what the PC declares */
     ASK(&B, "SLEEP", "OK SLEEP");
@@ -388,17 +406,55 @@ static void test_sleep(void)
     run_ms(200u);
     (void)heard(&A); (void)heard(&B);
     ASK(&B, "WAKE", "OK WAKE");
+    const char *s;
     uint64_t t = W.now - B.lin.t0;
     ASK(&B, "RUN 1", "OK RUN");
     size_t from = B.n;
     run_ms(110u);
-    CHECK_STR(heard(&A), "WAKEUP T|RX T 10 E OK BUS 8000");
+    CHECK_STR(heard(&A), "WAKEUP T|RX T 10 E OK BUS 80F0");
     uint64_t first = strtoull(strchr(&B.text[from], ' '), NULL, 10);
     CHECK((first - t >= 100000u) && (first - t < 103000u));
     ASK(&B, "WAKE", "OK WAKE");                          /* awake already: no pulse into the frames */
     (void)heard(&A);
     run_ms(100u);
     CHECK(strstr(A.text + from, "SYNC") == NULL);
+    /* lines that come close together */
+    ASK(&B, "SLEEP", "OK SLEEP");
+    ASK(&B, "RUN 1", "OK RUN");                          /* after the command: sleep, wake up, go on */
+    run_ms(150u);
+    s = heard(&A);
+    CHECK(strstr(s, "ASLEEP T CMD|WAKEUP T|RX T 10 E OK BUS 80F0") != NULL);
+    ASK(&B, "ONCE 11", "ERR ONCE UNKNOWN");
+    ASK(&B, "PUB 11 FD", "OK PUB");
+    ASK(&B, "ONCE 11", "OK ONCE");
+    ASK(&B, "SLEEP", "OK SLEEP");                        /* forgets the waiting frame */
+    run_ms(100u);
+    (void)heard(&A);
+    ASK(&B, "SLEEP", "OK SLEEP");                        /* sleeps already: no header, that would wake it up */
+    run_ms(50u);
+    CHECK_STR(heard(&A), "");
+    ASK(&B, "RUN 1", "OK RUN");
+    run_ms(99u);
+    CHECK_STR(heard(&A), "WAKEUP T");                    /* the slaves have 100 ms to start */
+    run_ms(250u);
+    s = heard(&A);
+    CHECK(strncmp(s, "RX T 10", 7) == 0);
+    CHECK(strstr(s, " 11 E") == NULL);
+    ASK(&B, "SLEEP", "OK SLEEP");
+    ASK(&B, "WAKE", "OK WAKE");                          /* in time: it does not go out */
+    run_ms(100u);
+    CHECK(strstr(heard(&A), "ASLEEP") == NULL);
+    ASK(&B, "RUN 1", "OK RUN");
+    run_ms(100u);
+    ASK(&B, "SLEEP", "OK SLEEP");
+    for (int i = 0; (i < 10000) && !B.lin.sleep_frame; i++) { run_us(4u); }
+    (void)heard(&A);
+    ASK(&B, "WAKE", "OK WAKE");                          /* too late: it sleeps, and wakes up again */
+    run_ms(50u);
+    CHECK(strstr(heard(&A), "ASLEEP T CMD|WAKEUP T") != NULL);
+    ASK(&B, "RUN 1", "OK RUN");
+    run_ms(200u);
+
     /* the master stops without a word */
     ASK(&B, "RUN 0", "OK RUN");
     run_ms(50u);
@@ -412,22 +468,27 @@ static void test_sleep(void)
 static void test_two_masters(void)
 {
     both();
+    ASK(&B, "WAKE", "OK WAKE");                          /* does not shorten the listening */
     say(&B, "RUN 1");
-    run_ms(600u);
+    run_ms(490u);
+    CHECK(strstr(A.text, "RX") == NULL);
+    run_ms(700u);
     ASK(&A, "OPEN 19200 MASTER", "OK OPEN");
     ASK(&A, "FRAME 10 2 E", "OK FRAME");
-    ASK(&A, "PUB 10 FFFF", "OK PUB");
+    ASK(&A, "PUB 10 1234", "OK PUB");
     ASK(&A, "FRAME 21 4 E", "OK FRAME");
     ASK(&A, "PUB 21 11223344", "OK PUB");
     ASK(&A, "SLOT 1 10 10", "OK SLOT");
     (void)heard(&A);
     say(&A, "RUN 1");
-    run_ms(600u);
-    CHECK(strstr(A.text, "ERR RUN BUSY") != NULL);
+    run_ms(700u);
+    CHECK(strstr(A.text, "OK RUN\nRX") != NULL || strstr(A.text, "OK RUN\nCONFLICT") != NULL);
+    CHECK(strstr(heard(&A), "CONFLICT T") != NULL);      /* heard the other one while it listened */
+    ASK(&A, "RUN 1", "ERR RUN BUSY");
     CHECK(strstr(B.text, "CONFLICT") == NULL);
     CHECK(strstr(B.text, " BIT ") == NULL);
     CHECK(strstr(B.text, "11223344") == NULL);
-    CHECK(strstr(B.text, "FFFF") == NULL);               /* a master answers its own headers only */
+    CHECK(strstr(B.text, "1234 ") == NULL);               /* a master answers its own headers only */
 
     /* a second one that starts later */
     ASK(&B, "RUN 0", "OK RUN");
@@ -448,14 +509,14 @@ static void test_errors_of_others(void)
 {
     start(false, true);
     open_as(&A, "SLAVE");
-    ASK(&A, "PUB 21 0D5E0100", "OK PUB");
+    ASK(&A, "PUB 21 6D5EFDFF", "OK PUB");
     run_ms(5u);
     ecu_header(0x61u, 13u);
     run_ms(5u);
-    CHECK_STR(heard(&A), "RX T 21 E OK OWN 0D5E0100");
-    /* break, sync, PID, 4 data, checksum: 0x61 + 0x0D + 0x5E + 0x01 = 0xCD */
+    CHECK_STR(heard(&A), "RX T 21 E OK OWN 6D5EFDFF");
+    /* break, sync, PID, 4 data, checksum */
     CHECK(Ecu.logs == 8);
-    CHECK(Ecu.log[0].brk && (Ecu.log[1].byte == 0x55u) && (Ecu.log[2].byte == 0x61u) && (Ecu.log[7].byte == 0x32u));
+    CHECK(Ecu.log[0].brk && (Ecu.log[1].byte == 0x55u) && (Ecu.log[2].byte == 0x61u) && (Ecu.log[7].byte == lin_checksum(0x61u, true, (const uint8_t[]){ 0x6Du, 0x5Eu, 0xFDu, 0xFFu }, 4u)));
     uint64_t space = Ecu.log[3].at - Ecu.log[2].at - 10u * 1000000u / 19200u;
     CHECK((space >= 75u) && (space <= 100u));            /* one and a half bits after the end of the header */
     CHECK(Ecu.log[7].at - Ecu.log[3].at < 41u * 1000000u / 19200u);              /* no gaps */
@@ -486,7 +547,7 @@ static void test_errors_of_others(void)
     run_us(600u);
     ecu_header(0x61u, 13u);
     run_ms(5u);
-    CHECK_STR(heard(&A), "RX T 10 E SHORT BUS 80|RX T 21 E OK OWN 0D5E0100");
+    CHECK_STR(heard(&A), "RX T 10 E SHORT BUS 80|RX T 21 E OK OWN 6D5EFDFF");
 
     /* undeclared: the adapter finds out length and checksum */
     ecu_header(lin_pid(0x05u), 13u);
@@ -518,10 +579,10 @@ static void test_errors_of_others(void)
     run_us(800u);
     Ecu.low = true;  run_us(104u);                       /* and a short disturbance in the second byte */
     Ecu.low = false; run_ms(8u);
-    CHECK(strncmp(heard(&A), "RX T 21 E BIT OWN 0D", 20) == 0);
+    CHECK(strncmp(heard(&A), "RX T 21 E BIT OWN 6D", 20) == 0);
     ecu_header(0x61u, 13u);
     run_ms(8u);
-    CHECK_STR(heard(&A), "RX T 21 E OK OWN 0D5E0100");   /* and it goes on */
+    CHECK_STR(heard(&A), "RX T 21 E OK OWN 6D5EFDFF");   /* and it goes on */
     ecu_header(0x50u, 13u);                              /* every bit right, but no stop bit */
     wire_send(&Ecu, 0x80u); run_us(9u * 52u + 10u);
     Ecu.low = true;  run_us(45u);
@@ -551,19 +612,19 @@ static void test_wake_up_pulses(void)
     /* a master that starts while we sleep: its first frame counts */
     start(false, true);
     open_as(&A, "SLAVE");
-    ASK(&A, "PUB 21 0D5E0100", "OK PUB");
+    ASK(&A, "PUB 21 6D5EFDFF", "OK PUB");
     run_ms(4100u);
     (void)heard(&A);
     ecu_header(0x61u, 13u);
     run_ms(8u);
-    CHECK_STR(heard(&A), "WAKEUP T|RX T 21 E OK OWN 0D5E0100");
+    CHECK_STR(heard(&A), "WAKEUP T|RX T 21 E OK OWN 6D5EFDFF");
 }
 
 static void test_no_bus(void)
 {
     both();
     say(&B, "RUN 1");
-    run_ms(600u);
+    run_ms(700u);
     (void)heard(&B);
     B.node.connected = false;                            /* 12 V gone */
     run_ms(200u);
@@ -572,13 +633,18 @@ static void test_no_bus(void)
     CHECK(strstr(strstr(s, "NOBUS T") + 1, "NOBUS") == NULL);          /* told once */
     B.node.connected = true;
     run_ms(100u);
-    CHECK(strstr(heard(&B), "RX T 21 E OK BUS 1FFF0300") != NULL);
+    CHECK(strstr(heard(&B), "RX T 21 E OK BUS 7FFFFFFF") != NULL);
     W.stuck_low = true;                                  /* short to ground */
     run_ms(100u);
     CHECK(strstr(heard(&B), "NOBUS T") != NULL);
+    ASK(&B, "PUB 11 FD", "OK PUB");
+    ASK(&B, "ONCE 11", "OK ONCE");
+    run_ms(200u);
     W.stuck_low = false;
     run_ms(100u);
-    CHECK(strstr(heard(&B), "RX T 21 E OK BUS 1FFF0300") != NULL);
+    s = heard(&B);
+    CHECK(strstr(s, "RX T 21 E OK BUS 7FFFFFFF") != NULL);
+    CHECK(strstr(s, "RX T 11 E OK OWN FD") != NULL);     /* a sporadic frame waits until it got through */
 }
 
 static void test_pc_gone(void)
@@ -592,7 +658,7 @@ static void test_pc_gone(void)
     (void)heard(&B);
     run_ms(100u);
     CHECK(strstr(heard(&B), "RX T 21 E NORESP BUS -") != NULL);
-    ASK(&A, "PUB 21 0D5E0100", "ERR PUB STATE");
+    ASK(&A, "PUB 21 6D5EFDFF", "ERR PUB STATE");
     A.ping = true;
     ASK(&A, "OPEN 19200 SLAVE", "OK OPEN");
 
@@ -610,7 +676,7 @@ static void test_slow_pc(void)
 {
     both();
     say(&B, "RUN 1");
-    run_ms(600u);
+    run_ms(700u);
     A.reads = false;
     run_ms(20000u);
     A.reads = true;
@@ -633,7 +699,7 @@ static void test_noise(void)
     both();
     wire_add(&W, &Ecu, NULL, 19200u);
     say(&B, "RUN 1");
-    run_ms(600u);
+    run_ms(700u);
     for (int i = 0; i < 1500; i++) {
         switch (rand() % 4) {
         case 0:  Ecu.low = true; run_us((uint64_t)(rand() % 3000)); Ecu.low = false; break;
@@ -649,7 +715,7 @@ static void test_noise(void)
     run_ms(100u);
     (void)heard(&B);
     run_ms(100u);
-    CHECK(strstr(heard(&B), "RX T 20 E OK BUS 03FF|RX T 21 E OK BUS 1FFF0300|RX T 22 E OK BUS 00") != NULL);
+    CHECK(strstr(heard(&B), "RX T 20 E OK BUS 7FFF|RX T 21 E OK BUS 7FFFFFFF|RX T 22 E OK BUS F8") != NULL);
 }
 
 int main(void)
