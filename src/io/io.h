@@ -45,6 +45,7 @@ typedef struct {
     io_pin_t         pin[IO_PINS];
     uint8_t          next;               /* takes turns */
     bool             on;                 /* a PC uses the pins */
+    const void      *owner;              /* which one; used by proto.c only */
 } io_t;
 
 typedef struct { uint64_t ts; uint8_t pin; uint32_t value; } io_event_t;

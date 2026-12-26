@@ -5,20 +5,33 @@
 #include <string.h>
 
 #define MAX_WORDS   6u
-#define REPLY_ROOM  256u                 /* a line is only read when its answer is sure to fit */
+#define REPLY_ROOM  (PROTO_LINE + 1u) /* a line is only read when its answer is sure to fit */
+
+/* the channel is open, and not by us */
+static bool others(const proto_t *p) { return p->lin->open && (p->lin->owner != p); }
+
+static void close_mine(proto_t *p)
+{
+    if (!others(p)) {
+        lin_close(p->lin);
+    }
+}
 
 static void lock(proto_t *p)   { if (p->lock != NULL)   { p->lock(); } }
 static void unlock(proto_t *p) { if (p->unlock != NULL) { p->unlock(); } }
 
+/* the pins are in use, and not by us */
+static bool others_pins(const proto_t *p) { return (p->io != NULL) && p->io->on && (p->io->owner != p); }
+
 static void pins_safe(proto_t *p)
 {
-    if (p->io != NULL) {
+    if ((p->io != NULL) && !others_pins(p)) {
         io_safe(p->io);
     }
 }
 
 /* ------------------------------ output ------------------------------ */
-static void put(proto_t *p, const char *fmt, ...)
+void proto_put(proto_t *p, const char *fmt, ...)
 {
     char    s[PROTO_LINE + 2u];
     va_list a;
@@ -55,9 +68,9 @@ static void answer(proto_t *p, const char *cmd, lin_ret_t r)
 {
     static const char *const code[] = { "", "STATE", "ROLE", "RANGE", "UNKNOWN", "FULL", "BUSY" };
     if (r == LIN_OK) {
-        put(p, "OK %s", cmd);
+        proto_put(p, "OK %s", cmd);
     } else {
-        put(p, "ERR %s %s", cmd, code[r]);
+        proto_put(p, "ERR %s %s", cmd, code[r]);
     }
 }
 
@@ -139,14 +152,14 @@ static int cmd_hello(proto_t *p, char **w, uint64_t now)
 {
     (void)now;
     lock(p);
-    lin_close(p->lin);
+    close_mine(p);
     unlock(p);
     pins_safe(p);
     p->hello = (strcmp(w[1], PROTO_VERSION) == 0);
     if (p->hello) {
-        put(p, "WELCOME %s %s %s", PROTO_VERSION, p->model, p->firmware);
+        proto_put(p, "WELCOME %s %s %s", PROTO_VERSION, p->model, p->firmware);
     } else {
-        put(p, "ERR HELLO VERSION");
+        proto_put(p, "ERR HELLO VERSION");
     }
     return SILENT;
 }
@@ -167,7 +180,17 @@ static int cmd_open(proto_t *p, char **w, uint64_t now)
     } else {
         return SYNTAX;
     }
-    return p->hello ? (int)lin_open(p->lin, baud, role, now) : (int)LIN_ERR_STATE;
+    if (!p->hello) {
+        return LIN_ERR_STATE;
+    }
+    if (others(p)) {
+        return LIN_ERR_BUSY;
+    }
+    lin_ret_t r = lin_open(p->lin, baud, role, now);
+    if (r == LIN_OK) {
+        p->lin->owner = p;
+    }
+    return r;
 }
 
 static int cmd_close(proto_t *p, char **w, uint64_t now)
@@ -334,7 +357,14 @@ static int cmd_pin(proto_t *p, char **w, uint64_t now)
     if (p->io == NULL) {
         return LIN_ERR_UNKNOWN;
     }
-    return p->hello ? io_answer(io_setup(p->io, pin, mode, a, b, now)) : (int)LIN_ERR_STATE;
+    if (!p->hello) {
+        return LIN_ERR_STATE;
+    }
+    if (others_pins(p)) {
+        return LIN_ERR_BUSY;
+    }
+    p->io->owner = p;
+    return io_answer(io_setup(p->io, pin, mode, a, b, now));
 }
 
 static int cmd_set(proto_t *p, char **w, uint64_t now)
@@ -344,16 +374,19 @@ static int cmd_set(proto_t *p, char **w, uint64_t now)
     if (!read_dec(w[1], &pin) || !read_dec(w[2], &value)) {
         return SYNTAX;
     }
-    return (p->io != NULL) ? io_answer(io_set(p->io, pin, value)) : (int)LIN_ERR_UNKNOWN;
+    if (p->io == NULL) {
+        return LIN_ERR_UNKNOWN;
+    }
+    return others_pins(p) ? (int)LIN_ERR_STATE : io_answer(io_set(p->io, pin, value));
 }
 
 static int cmd_time(proto_t *p, char **w, uint64_t now)
 {
     (void)w;
-    if ((p->io != NULL) && p->io->on) {
-        put(p, "TIME %llu", (unsigned long long)now);
+    if ((p->io != NULL) && p->io->on && !others_pins(p)) {
+        proto_put(p, "TIME %llu", (unsigned long long)now);
     } else {
-        put(p, "TIME -");
+        proto_put(p, "TIME -");
     }
     return SILENT;
 }
@@ -361,10 +394,10 @@ static int cmd_time(proto_t *p, char **w, uint64_t now)
 static int cmd_ping(proto_t *p, char **w, uint64_t now)
 {
     (void)w;
-    if (p->lin->open) {
-        put(p, "PONG %llu", (unsigned long long)(now - p->lin->t0));
+    if (p->lin->open && !others(p)) {
+        proto_put(p, "PONG %llu", (unsigned long long)(now - p->lin->t0));
     } else {
-        put(p, "PONG -");
+        proto_put(p, "PONG -");
     }
     return SILENT;
 }
@@ -395,11 +428,12 @@ static void execute(proto_t *p, uint64_t now)
             int r = SYNTAX;
             if (!p->too_long && (n >= Commands[i].words) && (n <= (size_t)Commands[i].words + Commands[i].optional)) {
                 if (!Commands[i].locks) { lock(p); }
-                r = Commands[i].run(p, w, now);
+                /* HELLO, OPEN and PING know about it themselves; the pins do not belong to the channel */
+                r = ((i > 1u) && !Commands[i].locks && (Commands[i].run != cmd_ping) && others(p)) ? (int)LIN_ERR_STATE : Commands[i].run(p, w, now);
                 if (!Commands[i].locks) { unlock(p); }
             }
             if (r == SYNTAX) {
-                put(p, "ERR %s SYNTAX", Commands[i].name);
+                proto_put(p, "ERR %s SYNTAX", Commands[i].name);
             } else if (r != SILENT) {
                 answer(p, Commands[i].name, (lin_ret_t)r);
             } else {
@@ -408,7 +442,9 @@ static void execute(proto_t *p, uint64_t now)
             return;
         }
     }
-    put(p, "ERR ? SYNTAX");
+    if (p->too_long || (n == 0u) || (p->more == NULL) || !p->more(p, w, n)) {
+        proto_put(p, "ERR ? SYNTAX");
+    }
 }
 
 /* ------------------------------ input ------------------------------ */
@@ -445,11 +481,11 @@ static void put_event(proto_t *p, const lin_event_t *e)
     static const char *const result[] = { "OK", "NORESP", "SHORT", "CHK", "BIT", "PARITY", "SYNC" };
     unsigned long long ts = e->ts;
     switch (e->type) {
-    case LIN_EV_WAKEUP:      put(p, "WAKEUP %llu", ts);      return;
-    case LIN_EV_ASLEEP_CMD:  put(p, "ASLEEP %llu CMD", ts);  return;
-    case LIN_EV_ASLEEP_IDLE: put(p, "ASLEEP %llu IDLE", ts); return;
-    case LIN_EV_CONFLICT:    put(p, "CONFLICT %llu", ts);    return;
-    case LIN_EV_NOBUS:       put(p, "NOBUS %llu", ts);       return;
+    case LIN_EV_WAKEUP:      proto_put(p, "WAKEUP %llu", ts);      return;
+    case LIN_EV_ASLEEP_CMD:  proto_put(p, "ASLEEP %llu CMD", ts);  return;
+    case LIN_EV_ASLEEP_IDLE: proto_put(p, "ASLEEP %llu IDLE", ts); return;
+    case LIN_EV_CONFLICT:    proto_put(p, "CONFLICT %llu", ts);    return;
+    case LIN_EV_NOBUS:       proto_put(p, "NOBUS %llu", ts);       return;
     default:                 break;
     }
     char id[3] = "-", data[19] = "-";
@@ -459,18 +495,18 @@ static void put_event(proto_t *p, const lin_event_t *e)
     for (uint8_t i = 0u; i < e->len; i++) {
         (void)snprintf(&data[2u * i], 3u, "%02X", e->data[i]);
     }
-    put(p, "RX %llu %s %c %s %s %s", ts, id, e->cs, result[e->result], e->own ? "OWN" : "BUS", data);
+    proto_put(p, "RX %llu %s %c %s %s %s", ts, id, e->cs, result[e->result], e->own ? "OWN" : "BUS", data);
 }
 
 void proto_poll(proto_t *p, uint64_t now)
 {
     if (now >= p->last_line + PROTO_WATCHDOG) {
         lock(p);
-        lin_close(p->lin);
+        close_mine(p);
         unlock(p);
         pins_safe(p);
     }
-    while (PROTO_OUT - p->count >= 2u * REPLY_ROOM) {        /* leaves room for an answer */
+    while ((p->lin->owner == p) && (PROTO_OUT - p->count >= 2u * REPLY_ROOM)) {    /* leaves room for an answer */
         lin_event_t e;
         uint32_t    lost;
         lock(p);
@@ -480,24 +516,26 @@ void proto_poll(proto_t *p, uint64_t now)
             put_event(p, &e);
         }
         if (lost != 0u) {
-            put(p, "LOST %lu", (unsigned long)lost);
+            proto_put(p, "LOST %lu", (unsigned long)lost);
         }
         if (!more) {
             break;
         }
     }
     io_event_t e;                        /* what does not fit now is not lost: the pin is looked at again */
-    while ((p->io != NULL) && (PROTO_OUT - p->count >= 2u * REPLY_ROOM) && io_event(p->io, &e, now)) {
-        put(p, "IN %llu %u %lu", (unsigned long long)e.ts, (unsigned)e.pin, (unsigned long)e.value);
+    while ((p->io != NULL) && (p->io->owner == p) && (PROTO_OUT - p->count >= 2u * REPLY_ROOM) && io_event(p->io, &e, now)) {
+        proto_put(p, "IN %llu %u %lu", (unsigned long long)e.ts, (unsigned)e.pin, (unsigned long)e.value);
     }
 }
 
 void proto_disconnect(proto_t *p)
 {
     lock(p);
-    lin_close(p->lin);
-    p->lin->ev_count = 0u;
-    p->lin->ev_lost  = 0u;
+    if (p->lin->owner == p) {
+        lin_close(p->lin);
+        p->lin->ev_count = 0u;
+        p->lin->ev_lost  = 0u;
+    }
     unlock(p);
     pins_safe(p);
     p->hello    = false;

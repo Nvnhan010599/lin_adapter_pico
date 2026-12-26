@@ -1,13 +1,14 @@
 /* main.c - LIN adapter on a Raspberry Pi Pico 2 W
  *
  * Core 1: the wire. Nothing but this loop, no interrupts: it sees every byte a few microseconds after it came.
- * Core 0: USB, the line protocol, the pins for the PC (src/io) and the LED.
+ * Core 0: USB, Wi-Fi, the line protocol, the pins for the PC (src/io) and the LED.
  * They share one lin_t; a spin lock is held for the time of one call, a few microseconds. */
 #include "board.h"
 #include "io.h"
 #include "led.h"
 #include "lin.h"
 #include "proto.h"
+#include "wifi.h"
 #ifdef SIMULATED_BUS
 #include "sim.h"
 #endif
@@ -20,6 +21,7 @@
 #include "pico/bootrom.h"
 #include "pico/critical_section.h"
 #include "pico/cyw43_arch.h"
+#include "pico/flash.h"
 #include "pico/multicore.h"
 #include "pico/stdlib.h"
 #include "tusb.h"
@@ -40,6 +42,7 @@ static void wire_init(void) { }          /* the pins stay as they are after a re
 
 static void core1_main(void)
 {
+    (void)flash_safe_execute_core_init();
     for (;;) {
         lock();
         sim_step(time_us_64());
@@ -90,6 +93,7 @@ static void wire_init(void)
 
 static void core1_main(void)
 {
+    (void)flash_safe_execute_core_init();        /* it waits in RAM while core 0 writes the settings, never with an open channel */
     for (;;) {
         lock();
         uint64_t now = time_us_64();
@@ -181,8 +185,8 @@ static uint32_t pin_mv(uint8_t pin)
 static const io_port_t Pins = { pin_off, pin_in, pin_out, pin_put, pin_get, pin_pwm, pin_duty, pin_analog, pin_mv };
 
 /* ------------------------------ the LED ------------------------------ */
-/* On a Pico W it hangs at the Wi-Fi chip, which is used for nothing else. The adapter works without it, too */
-static bool HasLed;
+/* On a Pico W it hangs at the Wi-Fi chip. Over USB the adapter works without that chip, too */
+static bool HasRadio;
 
 static void led_poll(void)
 {
@@ -195,7 +199,7 @@ static void led_poll(void)
         state = LED_QUIET;               /* connected, but without LIN */
     }
     bool want = led_on(state, now);
-    if (HasLed && (want != lit)) {       /* only when it changes: this talks to the other chip */
+    if (HasRadio && (want != lit)) {       /* only when it changes: this talks to the other chip */
         lit = want;
         cyw43_arch_gpio_put(CYW43_WL_GPIO_LED_PIN, want);
     }
@@ -229,7 +233,13 @@ int main(void)
     proto_use_io(&Proto, &Io);
     /* The driver starts its chip only when the LED is set for the first time, and that takes a moment:
      * do it here, before USB and the LIN loop run */
-    HasLed = (cyw43_arch_init() == 0) && (cyw43_gpio_set(&cyw43_state, CYW43_WL_GPIO_LED_PIN, false) == 0);
+    HasRadio = (cyw43_arch_init() == 0) && (cyw43_gpio_set(&cyw43_state, CYW43_WL_GPIO_LED_PIN, false) == 0);
+    if (HasRadio) {
+        wifi_init(&Lin, MODEL, FIRMWARE, lock, unlock);
+        proto_use_io(&Net.proto, &Io);
+        Proto.more     = net_command;
+        Proto.more_ctx = &Net;
+    }
     (void)tusb_init();
     multicore_launch_core1(core1_main);
 
@@ -237,6 +247,9 @@ int main(void)
     for (;;) {
         tud_task();
         led_poll();
+        if (HasRadio) {
+            wifi_poll();
+        }
         bool now_there = tud_cdc_connected();        /* DTR: a program has opened the port */
         if (!now_there) {
             if (there) {

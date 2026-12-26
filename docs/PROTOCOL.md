@@ -3,7 +3,7 @@
 One ASCII line per command, answer or event. The adapter does everything that must be in time (break, sync, PID, checksum, schedule, responses); the PC only says *what* to send.
 
 ## Rules
-- At most 128 characters, ended by `\n` (`\r\n` is accepted). Fields are separated by exactly one space. Keywords in capitals.
+- At most 256 characters (128 before firmware 0.5), ended by `\n` (`\r\n` is accepted). Fields are separated by exactly one space. Keywords in capitals.
 - `<id>`: LIN ID without parity, two hex digits, `00`..`3F`. `<cs>`: `E` enhanced, `C` classic. `<data>`: 1 to 8 bytes in hex without spaces. `-`: nothing.
 - **Every command gets exactly one answer, in order**: `OK <command>` or `ERR <command> <code>`; `HELLO` gets `WELCOME`, `PING` gets `PONG`, `TIME` gets `TIME`. An unknown command gets `ERR ? SYNTAX`. An empty line is ignored: send one before `HELLO` to end the half line of a program that was here before.
 - Events may come between two answers. Ignore events with a keyword you do not know.
@@ -16,6 +16,8 @@ One ASCII line per command, answer or event. The adapter does everything that mu
 | `OPEN <baud> <MON\|SLAVE\|MASTER>` | `OK OPEN` | 1000 to 20000 baud. Forgets everything, listens, sets the clock to 0. A master sends nothing before `RUN` |
 | `CLOSE` | `OK CLOSE` | silent; the transceiver sleeps |
 | `PING` | `PONG <ts>`, `PONG -` if the channel is closed | every 500 ms. After 2 s without any line the adapter closes the channel; `OPEN` again is enough |
+
+USB and Wi-Fi may be connected at the same time. The channel belongs to the one that has opened it; the other one gets `ERR OPEN BUSY`, `PONG -`, `STATE` for the rest, and no events.
 
 ## Frames and data
 | Command | |
@@ -44,8 +46,10 @@ After `OPEN` a master listens for 500 ms: a `RUN` in that time is answered at on
 
 A master answers only its own headers, never those of another master.
 
-## Pins (since firmware 0.5)
+## Pins (since firmware 0.6)
 Digital, PWM and analog pins, for the PC to play switches and sensors and to watch outputs of an ECU. They need `HELLO`, but no `OPEN`: they work with and without LIN. An older firmware answers `ERR ? SYNTAX`.
+
+USB and Wi-Fi may be connected at the same time. The pins belong to the one that has sent `PIN` first, until its `HELLO`, its end or 2 s of silence; the other one gets `ERR PIN BUSY`, `ERR SET STATE` and `TIME -`. The pins and the LIN channel may belong to different ones.
 
 | Command | |
 |---|---|
@@ -62,8 +66,36 @@ Event: `IN <now> <gp> <value>`; the value is the level, or millivolts (average o
 - `<gp>` is decimal: 0 to 3, 7 to 22, 26 to 28, and 30 for the temperature sensor of the chip. LIN has 4 to 6. Everything else: `RANGE`.
 - `<now>`: microseconds since the adapter was switched on. It is not the `<ts>` of the LIN events; `OPEN` does not change it.
 - **Safe value:** an output takes it with `PIN`, and again after `HELLO`, when the port is closed, and after 2 s without any line from the PC. Inputs are switched off then. After a reset, every pin is an open input until `PIN`.
-- `BUSY`: two pins with the same (`gp` / 2) modulo 8 have the same PWM frequency; GP(n) and GP(n+16) cannot both be PWM.
+- `BUSY` also: two pins with the same (`gp` / 2) modulo 8 have the same PWM frequency; GP(n) and GP(n+16) cannot both be PWM.
 - An input reports at most once per millisecond, and always the level it has in the end. Shorter pulses can be missed.
+
+## Over Wi-Fi (firmware 0.5)
+### Setting it up: only over USB
+| Command | Answer | |
+|---|---|---|
+| `NET` | `OK NET <state> <ip> <dBm> <ssid> <name>` | `OFF`, `JOINING`, `UP`, `BADPASS`, `NOTFOUND`, `FAILED`; the last three are tried again. `<ip>` and `<ssid>` may be `-`. `<name>`: `LIN-` and the end of the serial number |
+| `WIFI <ssid> <password>` | `OK WIFI` | both in hex (UTF-8); `-` = no password. Saved, then the adapter connects; watch it with `NET` |
+| `WIFI -` | `OK WIFI` | forgets the Wi-Fi |
+| `KEY` | `OK KEY <name> <key>` | the key, 32 hex digits; the first time it is made. Without a key nobody gets in over Wi-Fi |
+| `KEY NEW` | `OK KEY <name> <key>` | another key: every PC has to fetch it again |
+
+`WIFI` and a new key need a closed channel (`STATE`), because writing the flash stops everything for a moment. `FLASH`: could not be saved. The settings stay when another firmware is loaded.
+
+### Connecting
+TCP port 47902. The connection is locked:
+```
+< LOCKED 1 LIN-1A2B <nonce>                    32 hex digits, new each time
+> UNLOCK <own nonce> <proof of the PC>         32 and 64 hex digits, small letters
+< OK UNLOCK <proof of the adapter>
+```
+From here on everything is as over USB, beginning with `HELLO`; only `NET`, `WIFI` and `KEY` are not there.
+
+- Proof = HMAC-SHA256 with the 16 bytes of the key over the text `PC <name> <nonce> <own nonce>`; that of the adapter begins with `LIN` instead of `PC`. The PC should check it: then it knows that it talks to its own adapter.
+- `ERR UNLOCK KEY`, `SYNTAX`: refused and closed. `BUSY`: another PC is connected and has sent something in the last 2 s; later its place is taken over.
+- 5 s to unlock; an open connection that is silent for 5 s is closed.
+- The lock says who may use the bus. The lines after it are neither encrypted nor signed: do not use it in a network where somebody could be in between.
+
+UDP port 47902: `LIN?` (also as a broadcast) is answered with `LIN! <name> <model> <firmware> <TCP port>`.
 
 ## Events
 | Event | |
@@ -93,12 +125,12 @@ Event: `IN <now> <gp> <value>`; the value is the level, or millivolts (average o
 They are 1 (recessive), in the frames of the PC as in those of an ECU (LIN; AUTOSAR `ComTxIPduUnusedAreasDefault` = 0xFF). The adapter sends the bytes as they are. A receiver does not check them.
 
 ## Codes
-`VERSION` · `SYNTAX` · `RANGE` · `STATE` (no `HELLO`, no `OPEN`, or the table runs) · `ROLE` (not for this role) · `UNKNOWN` (no `FRAME`, no `PUB`, empty table) · `FULL` · `BUSY`
+`VERSION` · `SYNTAX` · `RANGE` · `STATE` (no `HELLO`, no `OPEN`, or the table runs) · `ROLE` (not for this role) · `UNKNOWN` (no `FRAME`, no `PUB`, empty table) · `FULL` · `BUSY` · `FLASH`
 
 ## Example: two seats for an ECU that is the master
 ```
 > HELLO 2 CANStudio
-< WELCOME 2 PICO2W 0.5
+< WELCOME 2 PICO2W 0.6
 > OPEN 19200 SLAVE
 < OK OPEN
 > FRAME 10 2 E

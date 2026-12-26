@@ -180,6 +180,41 @@ static void test_pc_goes_away(void)
     SAY("CLOSE", "ERR CLOSE STATE");                             /* the pins do not need the LIN channel */
 }
 
+/* USB and Wi-Fi: two programs, one set of pins */
+static void test_two_programs(void)
+{
+    static proto_t q;
+    size_t         n;
+    start();
+    proto_init(&q, &L, "SIM", "0", NULL, NULL);
+    proto_use_io(&q, &Io);
+#define OTHER(line, reply) do { for (const char *c = line "\n"; *c != '\0'; c++) { proto_feed(&q, *c, Now); } \
+    const char *s = proto_output(&q, &n); CHECK((n == strlen(reply) + 1u) && (memcmp(s, reply, n - 1u) == 0)); proto_sent(&q, n); } while (0)
+    SAY("PIN 8 DO 0", "OK PIN");
+    SAY("PIN 16 DI UP", "OK PIN");
+    SAY("SET 8 1", "OK SET");
+    OTHER("HELLO 2 b", "WELCOME 2 SIM 0");
+    OTHER("PIN 8 DO 0", "ERR PIN BUSY");
+    OTHER("PIN 9 OFF", "ERR PIN BUSY");
+    OTHER("SET 8 0", "ERR SET STATE");
+    OTHER("TIME", "TIME -");
+    proto_poll(&q, Now);
+    (void)proto_output(&q, &n);
+    CHECK(n == 0u);                                              /* no events for it */
+    proto_disconnect(&q);
+    CHECK(Pin[8].value == 1u);
+    SAY("OPEN 19200 MON", "OK OPEN");                            /* LIN here, the pins there */
+    OTHER("HELLO 2 b", "WELCOME 2 SIM 0");
+    SAY("HELLO 2 x", "WELCOME 2 SIM 0");
+    CHECK(Pin[8].value == 0u);
+    SAY("OPEN 19200 MON", "OK OPEN");
+    OTHER("PIN 8 DO 0", "OK PIN");
+    OTHER("SET 8 1", "OK SET");
+    SAY("PIN 9 DO 0", "ERR PIN BUSY");
+    SAY("CLOSE", "OK CLOSE");
+    CHECK(Pin[8].value == 1u);
+}
+
 static void test_pc_does_not_read(void)
 {
     start();
@@ -204,6 +239,7 @@ int main(void)
     test_inputs();
     test_analog();
     test_pc_goes_away();
+    test_two_programs();
     test_pc_does_not_read();
     printf("%d checks, %d failures\n", Checks, Fails);
     return (Fails == 0) ? 0 : 1;
