@@ -6,7 +6,7 @@ Connects a PC to a LIN bus over USB. It is a **monitor**, a **slave** or a **mas
 PC ── USB (COM port) ── Pico 2 W ── TJA1021 ══ LIN ══ ECU
 ```
 
-**State:** version 0.3. Tested on the PC with a bus that is simulated bit by bit; **not yet tried on a real Pico or a real bus**.
+**State:** version 0.3.1. Tested on the PC with a bus that is simulated bit by bit; **not yet tried on a real Pico or a real bus**.
 
 ## 1. Wiring
 | Pico 2 W | TJA1021 | |
@@ -37,12 +37,12 @@ Needs CMake, Ninja, `arm-none-eabi-gcc` and a C++ compiler of the PC for picotoo
 ### The LED
 | LED | |
 |---|---|
-| one short flash every 2 s | ready, no program has opened the channel |
-| slow blinking | channel open, nothing on the bus, or the bus sleeps |
-| fast flicker | good frames |
+| a flash every 0.5 s | not connected: no program has opened the channel |
+| 2 s on, 0.5 s off | connected, nothing on the bus, or the bus sleeps |
+| on | running: good frames |
 | two flashes, pause | damaged frames, a second master, or nobody answers |
 | three flashes, pause | the adapter does not hear itself: 12 V, SLP_N, TXD/RXD, LIN shorted to ground |
-| always on or always off | no power, no firmware, or it hangs |
+| always off | no power, no firmware, or it hangs |
 
 ## 3. First steps
 ```

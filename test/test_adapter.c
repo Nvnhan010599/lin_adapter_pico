@@ -720,24 +720,24 @@ static void test_noise(void)
 }
 
 /* ------------------------------ the LED ------------------------------ */
-/* two seconds of it, one character for 100 ms */
+/* three seconds of it, one character for 100 ms */
 static const char *blinks(led_state_t state)
 {
-    static char s[25];
-    for (unsigned i = 0u; i < 24u; i++) {
+    static char s[31];
+    for (unsigned i = 0u; i < 30u; i++) {
         s[i] = led_on(state, i * 100000u + 50000u) ? '#' : '.';
     }
-    s[24] = '\0';
+    s[30] = '\0';
     return s;
 }
 
 static void test_led(void)
 {
-    CHECK_STR(blinks(LED_READY), "#...................#...");
-    CHECK_STR(blinks(LED_QUIET), "#####.....#####.....####");
-    CHECK_STR(blinks(LED_GOOD),  "#.#.#.#.#.#.#.#.#.#.#.#.");
-    CHECK_STR(blinks(LED_ERROR), "#.#.......#.#.......#.#.");
-    CHECK_STR(blinks(LED_NOBUS), "#.#.#.......#.#.#.......");
+    CHECK_STR(blinks(LED_READY), "##...##...##...##...##...##...");
+    CHECK_STR(blinks(LED_QUIET), "####################.....#####");
+    CHECK_STR(blinks(LED_GOOD),  "##############################");
+    CHECK_STR(blinks(LED_ERROR), "#.#.......#.#.......#.#.......");
+    CHECK_STR(blinks(LED_NOBUS), "#.#.#.......#.#.#.......#.#.#.");
 
     start(false, true);
     CHECK(led_state(&A.lin, W.now) == LED_READY);

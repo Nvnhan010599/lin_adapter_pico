@@ -60,7 +60,7 @@ int main(int argc, char **argv)
     W.now = 1000000u;
     wire_add(&W, &AdapterNode, &Adapter, 19200u);
     lin_init(&Adapter, &Wire_Port, &AdapterNode);
-    proto_init(&AdapterProto, &Adapter, "SIM", "0.3", NULL, NULL);
+    proto_init(&AdapterProto, &Adapter, "SIM", "0.3.1", NULL, NULL);
     if (argc > 1) {
         wire_add(&W, &EcuNode, &Ecu, 19200u);
         lin_init(&Ecu, &Wire_Port, &EcuNode);

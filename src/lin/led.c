@@ -33,7 +33,7 @@ bool led_on(led_state_t state, uint64_t now)
         uint8_t  steps;                  /* length of the pattern */
         uint32_t on;                     /* bit 0 = first step */
     } pattern[] = {
-        [LED_READY] = { 20u, 0x001u }, [LED_QUIET] = { 10u, 0x01Fu }, [LED_GOOD] = { 2u, 0x001u },
+        [LED_READY] = { 5u, 0x003u },  [LED_QUIET] = { 25u, 0xFFFFFu }, [LED_GOOD] = { 1u, 0x001u },
         [LED_ERROR] = { 10u, 0x005u }, [LED_NOBUS] = { 12u, 0x015u },
     };
     return ((pattern[state].on >> ((now / STEP_US) % pattern[state].steps)) & 1u) != 0u;
