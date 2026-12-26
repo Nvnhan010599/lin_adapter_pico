@@ -25,4 +25,4 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: lin_adapter
-          path: build/lin_adapter.uf2
+          path: build/lin_adapter*.uf2

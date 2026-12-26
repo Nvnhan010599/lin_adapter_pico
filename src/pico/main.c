@@ -7,6 +7,9 @@
 #include "led.h"
 #include "lin.h"
 #include "proto.h"
+#ifdef SIMULATED_BUS
+#include "sim.h"
+#endif
 
 #include "hardware/gpio.h"
 #include "hardware/uart.h"
@@ -24,6 +27,22 @@ static critical_section_t Lock;
 static void lock(void)   { critical_section_enter_blocking(&Lock); }
 static void unlock(void) { critical_section_exit(&Lock); }
 
+#ifdef SIMULATED_BUS
+/* ------------------------------ no wire: src/sim ------------------------------ */
+#define Port Sim_Port
+
+static void wire_init(void) { }          /* the pins stay as they are after a reset */
+
+static void core1_main(void)
+{
+    for (;;) {
+        lock();
+        sim_step(time_us_64());
+        unlock();
+        busy_wait_us_32(2u);
+    }
+}
+#else
 /* ------------------------------ the wire ------------------------------ */
 static void port_set_baud(void *ctx, uint32_t baud)
 {
@@ -82,6 +101,8 @@ static void core1_main(void)
     }
 }
 
+#endif
+
 /* ------------------------------ the LED ------------------------------ */
 /* On a Pico W it hangs at the Wi-Fi chip, which is used for nothing else. The adapter works without it, too */
 static bool HasLed;
@@ -118,6 +139,9 @@ int main(void)
     critical_section_init(&Lock);
     wire_init();
     lin_init(&Lin, &Port, NULL);
+#ifdef SIMULATED_BUS
+    sim_init(&Lin);
+#endif
     proto_init(&Proto, &Lin, MODEL, FIRMWARE, lock, unlock);
     /* The driver starts its chip only when the LED is set for the first time, and that takes a moment:
      * do it here, before USB and the LIN loop run */

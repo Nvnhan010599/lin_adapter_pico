@@ -6,7 +6,7 @@ Connects a PC to a LIN bus over USB. It is a **monitor**, a **slave** or a **mas
 PC ── USB (COM port) ── Pico 2 W ── TJA1021 ══ LIN ══ ECU
 ```
 
-**State:** version 0.3.1. Tested on the PC with a bus that is simulated bit by bit; **not yet tried on a real Pico or a real bus**.
+**State:** version 0.4. Tested on the PC with a bus that is simulated bit by bit; **not yet tried on a real Pico or a real bus**.
 
 ## 1. Wiring
 | Pico 2 W | TJA1021 | |
@@ -34,6 +34,14 @@ cmake --build build                    # build/lin_adapter.uf2
 ```
 Needs CMake, Ninja, `arm-none-eabi-gcc` and a C++ compiler of the PC for picotool. On Windows, the *Raspberry Pi Pico* extension of VS Code installs all of that.
 
+### Without a transceiver: `lin_adapter_sim.uf2`
+The same firmware with a simulated bus and ECUs inside the chip. Only the USB cable is needed, no pin is used. The PC sees the model `PICO2W-SIM`.
+
+- The PC opens the channel as **master**: the Pico plays both seats. As **slave** or **monitor**: it plays SRS with the table *Normal*.
+- It sends every frame that the PC does not send itself, so there is always an answer and never a collision. To see *No response*, use a real bus.
+- The weight goes from 60 to 80 kg and back, the position from 100 to 150 mm. The passenger opens the buckle for 3 of 15 seconds.
+- SRS switches the belt lamps by what it hears from the seats, also when the PC plays them.
+
 ### The LED
 | LED | |
 |---|---|
@@ -60,6 +68,7 @@ python tools/lintool.py master         # plays SRS and SeatDrv
 | `src/lin/lin.c` | the LIN channel: headers, responses, schedule, sleep. Knows no chip |
 | `src/lin/led.c` | what the LED shows |
 | `src/lin/proto.c` | the lines of [docs/PROTOCOL.md](docs/PROTOCOL.md) |
+| `src/sim/` | simulated bus and ECUs for `lin_adapter_sim.uf2` |
 | `src/pico/` | UART and pins, USB, the two loops |
 | `test/` | bus simulation, tests, `lin_sim` |
 | `tools/lintool.py` | tries the adapter without CANStudio |

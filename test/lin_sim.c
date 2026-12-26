@@ -3,9 +3,11 @@
  *   lin_sim            alone on the bus
  *   lin_sim srs        with an ECU that is the master of examples' SafeCar network
  *   lin_sim seatpass   with a passenger seat, a slave
+ *   lin_sim chip       as lin_adapter_sim.uf2: bus and ECUs of src/sim
  * Prints the name of the port to open. */
 #define _GNU_SOURCE
 #include "proto.h"
+#include "sim.h"
 #include "wire.h"
 #include <fcntl.h>
 #include <stdio.h>
@@ -60,7 +62,13 @@ int main(int argc, char **argv)
     W.now = 1000000u;
     wire_add(&W, &AdapterNode, &Adapter, 19200u);
     lin_init(&Adapter, &Wire_Port, &AdapterNode);
-    proto_init(&AdapterProto, &Adapter, "SIM", "0.3.1", NULL, NULL);
+    proto_init(&AdapterProto, &Adapter, "SIM", "0.4", NULL, NULL);
+    bool chip = (argc > 1) && (strcmp(argv[1], "chip") == 0);
+    if (chip) {
+        lin_init(&Adapter, &Sim_Port, NULL);
+        sim_init(&Adapter);
+        argc = 1;
+    }
     if (argc > 1) {
         wire_add(&W, &EcuNode, &Ecu, 19200u);
         lin_init(&Ecu, &Wire_Port, &EcuNode);
@@ -74,7 +82,12 @@ int main(int argc, char **argv)
     for (;;) {
         uint64_t now = real_us() - start + 1000000u;
         while (W.now < now) {
-            wire_tick(&W);
+            if (chip) {
+                W.now += WIRE_TICK;
+                sim_step(W.now);
+            } else {
+                wire_tick(&W);
+            }
         }
         char c;
         while (proto_ready(&AdapterProto) && (read(fd, &c, 1) == 1)) {

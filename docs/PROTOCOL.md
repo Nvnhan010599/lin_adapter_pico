@@ -77,7 +77,7 @@ They are 1 (recessive), in the frames of the PC as in those of an ECU (LIN; AUTO
 ## Example: two seats for an ECU that is the master
 ```
 > HELLO 2 CANStudio
-< WELCOME 2 PICO2W 0.3.1
+< WELCOME 2 PICO2W 0.4
 > OPEN 19200 SLAVE
 < OK OPEN
 > FRAME 10 2 E
