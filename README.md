@@ -6,7 +6,7 @@ Connects a PC to a LIN bus over USB. It is a **monitor**, a **slave** or a **mas
 PC ── USB (COM port) ── Pico 2 W ── TJA1021 ══ LIN ══ ECU
 ```
 
-**State:** version 0.2. Tested on the PC with a bus that is simulated bit by bit; **not yet tried on a real Pico or a real bus**.
+**State:** version 0.3. Tested on the PC with a bus that is simulated bit by bit; **not yet tried on a real Pico or a real bus**.
 
 ## 1. Wiring
 | Pico 2 W | TJA1021 | |
@@ -28,11 +28,21 @@ Hold BOOTSEL, plug the Pico in, copy `lin_adapter.uf2` to the drive that appears
 
 ```
 git clone -b 2.2.0 https://github.com/raspberrypi/pico-sdk.git
-git -C pico-sdk submodule update --init lib/tinyusb
+git -C pico-sdk submodule update --init lib/tinyusb lib/cyw43-driver
 cmake -S . -B build -G Ninja -DPICO_SDK_PATH=<path>/pico-sdk
 cmake --build build                    # build/lin_adapter.uf2
 ```
 Needs CMake, Ninja, `arm-none-eabi-gcc` and a C++ compiler of the PC for picotool. On Windows, the *Raspberry Pi Pico* extension of VS Code installs all of that.
+
+### The LED
+| LED | |
+|---|---|
+| one short flash every 2 s | ready, no program has opened the channel |
+| slow blinking | channel open, nothing on the bus, or the bus sleeps |
+| fast flicker | good frames |
+| two flashes, pause | damaged frames, a second master, or nobody answers |
+| three flashes, pause | the adapter does not hear itself: 12 V, SLP_N, TXD/RXD, LIN shorted to ground |
+| always on or always off | no power, no firmware, or it hangs |
 
 ## 3. First steps
 ```
@@ -48,6 +58,7 @@ python tools/lintool.py master         # plays SRS and SeatDrv
 | | |
 |---|---|
 | `src/lin/lin.c` | the LIN channel: headers, responses, schedule, sleep. Knows no chip |
+| `src/lin/led.c` | what the LED shows |
 | `src/lin/proto.c` | the lines of [docs/PROTOCOL.md](docs/PROTOCOL.md) |
 | `src/pico/` | UART and pins, USB, the two loops |
 | `test/` | bus simulation, tests, `lin_sim` |
@@ -66,4 +77,4 @@ LIN_SIM=build-pc/lin_sim python3 test/test_tool.py          # Linux
 `lin_sim` is the adapter without hardware (Linux, macOS): the same code behind a pseudo terminal, `lin_sim srs` or `lin_sim seatpass` with an ECU on its bus.
 
 ## 6. Not done
-Wi-Fi, errors on purpose (`FAULT`), diagnostics (LinTp), event-triggered frames, a correction of the baud rate from the sync byte (Pico and ECU both have crystals), the LED.
+Wi-Fi, errors on purpose (`FAULT`), diagnostics (LinTp), event-triggered frames, a correction of the baud rate from the sync byte (Pico and ECU both have crystals).

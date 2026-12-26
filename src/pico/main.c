@@ -1,9 +1,10 @@
 /* main.c - LIN adapter on a Raspberry Pi Pico 2 W
  *
  * Core 1: the wire. Nothing but this loop, no interrupts: it sees every byte a few microseconds after it came.
- * Core 0: USB and the line protocol.
+ * Core 0: USB, the line protocol and the LED.
  * They share one lin_t; a spin lock is held for the time of one call, a few microseconds. */
 #include "board.h"
+#include "led.h"
 #include "lin.h"
 #include "proto.h"
 
@@ -11,6 +12,7 @@
 #include "hardware/uart.h"
 #include "pico/bootrom.h"
 #include "pico/critical_section.h"
+#include "pico/cyw43_arch.h"
 #include "pico/multicore.h"
 #include "pico/stdlib.h"
 #include "tusb.h"
@@ -80,6 +82,24 @@ static void core1_main(void)
     }
 }
 
+/* ------------------------------ the LED ------------------------------ */
+/* On a Pico W it hangs at the Wi-Fi chip, which is used for nothing else. The adapter works without it, too */
+static bool HasLed;
+
+static void led_poll(void)
+{
+    static bool lit;
+    uint64_t    now = time_us_64();
+    lock();
+    led_state_t state = led_state(&Lin, now);
+    unlock();
+    bool want = led_on(state, now);
+    if (HasLed && (want != lit)) {       /* only when it changes: this talks to the other chip */
+        lit = want;
+        cyw43_arch_gpio_put(CYW43_WL_GPIO_LED_PIN, want);
+    }
+}
+
 /* ------------------------------ the PC ------------------------------ */
 /* Opening the port with 1200 baud starts the boot loader: a new firmware without pressing BOOTSEL */
 void tud_cdc_line_coding_cb(uint8_t itf, cdc_line_coding_t const *coding)
@@ -99,12 +119,16 @@ int main(void)
     wire_init();
     lin_init(&Lin, &Port, NULL);
     proto_init(&Proto, &Lin, MODEL, FIRMWARE, lock, unlock);
+    /* The driver starts its chip only when the LED is set for the first time, and that takes a moment:
+     * do it here, before USB and the LIN loop run */
+    HasLed = (cyw43_arch_init() == 0) && (cyw43_gpio_set(&cyw43_state, CYW43_WL_GPIO_LED_PIN, false) == 0);
     (void)tusb_init();
     multicore_launch_core1(core1_main);
 
     bool there = false;
     for (;;) {
         tud_task();
+        led_poll();
         bool now_there = tud_cdc_connected();        /* DTR: a program has opened the port */
         if (!now_there) {
             if (there) {

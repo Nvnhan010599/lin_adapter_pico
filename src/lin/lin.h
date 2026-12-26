@@ -115,6 +115,9 @@ typedef struct {
     uint64_t   once;                     /* sporadic frames that wait, one bit for each ID */
     bool       once_frame;               /* the frame on the wire is one of them */
 
+    /* for the LED: start of the last frame of each kind, 0 = none */
+    uint64_t last_good, last_bad, last_silent;
+
     /* to the PC */
     lin_event_t ev[LIN_EVENTS];
     uint16_t    ev_head, ev_count;

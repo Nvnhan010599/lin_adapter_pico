@@ -90,6 +90,7 @@ static void report(lin_t *l, lin_result_t result, uint8_t id, char cs, uint8_t l
     e->own    = l->sending;
     e->len    = len;
     memcpy(e->data, l->rx, len);
+    *((result == LIN_RES_OK) ? &l->last_good : (result == LIN_RES_NORESP) ? &l->last_silent : &l->last_bad) = l->ts;
     end_frame(l, result == LIN_RES_OK);
 }
 
@@ -99,6 +100,7 @@ static void no_bus(lin_t *l, uint64_t now)
         l->nobus = true;
         (void)new_event(l, LIN_EV_NOBUS, now);
     }
+    l->last_bad = now;                   /* the LED shows a short interruption, too */
     end_frame(l, false);
 }
 
@@ -279,6 +281,7 @@ static void sync_received(lin_t *l, uint8_t byte, bool error, uint64_t now)
         l->sleep_req = false;
         l->once      = 0u;
         (void)new_event(l, LIN_EV_CONFLICT, l->ts);
+        l->last_bad = l->ts;
     }
 }
 

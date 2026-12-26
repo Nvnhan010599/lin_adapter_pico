@@ -1,4 +1,5 @@
 /* test_adapter.c - whole adapters, driven by the lines of the protocol, on a LIN bus that is simulated bit by bit */
+#include "led.h"
 #include "proto.h"
 #include "wire.h"
 #include <stdio.h>
@@ -718,6 +719,56 @@ static void test_noise(void)
     CHECK(strstr(heard(&B), "RX T 20 E OK BUS 7FFF|RX T 21 E OK BUS 7FFFFFFF|RX T 22 E OK BUS F8") != NULL);
 }
 
+/* ------------------------------ the LED ------------------------------ */
+/* two seconds of it, one character for 100 ms */
+static const char *blinks(led_state_t state)
+{
+    static char s[25];
+    for (unsigned i = 0u; i < 24u; i++) {
+        s[i] = led_on(state, i * 100000u + 50000u) ? '#' : '.';
+    }
+    s[24] = '\0';
+    return s;
+}
+
+static void test_led(void)
+{
+    CHECK_STR(blinks(LED_READY), "#...................#...");
+    CHECK_STR(blinks(LED_QUIET), "#####.....#####.....####");
+    CHECK_STR(blinks(LED_GOOD),  "#.#.#.#.#.#.#.#.#.#.#.#.");
+    CHECK_STR(blinks(LED_ERROR), "#.#.......#.#.......#.#.");
+    CHECK_STR(blinks(LED_NOBUS), "#.#.#.......#.#.#.......");
+
+    start(false, true);
+    CHECK(led_state(&A.lin, W.now) == LED_READY);
+    open_as(&A, "MASTER");
+    CHECK(led_state(&A.lin, W.now) == LED_QUIET);
+    say(&A, "SLOT 1 20 10");
+    say(&A, "RUN 1");
+    run_ms(700u);
+    CHECK(led_state(&A.lin, W.now) == LED_ERROR);        /* nobody answers */
+    say(&A, "PUB 10 80F0");
+    say(&A, "SLOT 1 10 10");
+    run_ms(100u);
+    CHECK(led_state(&A.lin, W.now) == LED_GOOD);         /* one slave is missing, the rest is fine */
+    Ecu.low = true;                                      /* short to ground, for a moment */
+    run_ms(30u);
+    Ecu.low = false;
+    run_ms(200u);
+    CHECK(led_state(&A.lin, W.now) == LED_ERROR);        /* is still shown */
+    run_ms(2500u);
+    CHECK(led_state(&A.lin, W.now) == LED_GOOD);
+    say(&A, "SLEEP");
+    run_ms(1500u);
+    CHECK(led_state(&A.lin, W.now) == LED_QUIET);
+    Ecu.low = true;                                      /* for ever */
+    say(&A, "RUN 1");
+    run_ms(500u);
+    CHECK(led_state(&A.lin, W.now) == LED_NOBUS);
+    say(&A, "CLOSE");
+    CHECK(led_state(&A.lin, W.now) == LED_READY);
+}
+
 int main(void)
 {
     test_math();
@@ -732,6 +783,7 @@ int main(void)
     test_pc_gone();
     test_slow_pc();
     test_noise();
+    test_led();
     printf("%d checks, %d failures\n", Checks, Fails);
     return (Fails == 0) ? 0 : 1;
 }
