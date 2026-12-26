@@ -1,12 +1,12 @@
 # LIN adapter on a Raspberry Pi Pico 2 W
 
-Connects a PC to a LIN bus over USB. It is a **monitor**, a **slave** or a **master**: the PC (CANStudio, or `tools/lintool.py`) sends the data and the schedule table, the Pico does what must be in time.
+Connects a PC to a LIN bus over USB or Wi-Fi. It is a **monitor**, a **slave** or a **master**: the PC (CANStudio, or `tools/lintool.py`) sends the data and the schedule table, the Pico does what must be in time.
 
 ```
-PC ── USB (COM port) ── Pico 2 W ── TJA1021 ══ LIN ══ ECU
+PC ── USB (COM port) or Wi-Fi ── Pico 2 W ── TJA1021 ══ LIN ══ ECU
 ```
 
-**State:** version 0.4. `lin_adapter_sim.uf2` has run on a real Pico 2 W with CANStudio (26 Dec 2026: USB, protocol, LED, both cores). The real bus (`lin_adapter.uf2` with transceiver) is only tested on the PC, bit by bit; **not yet tried on a real wire**.
+**State:** version 0.5. `lin_adapter_sim.uf2` 0.4 has run on a real Pico 2 W with CANStudio (26 Dec 2026: USB, protocol, LED, both cores). The real bus (`lin_adapter.uf2` with transceiver) is only tested on the PC, bit by bit; **not yet tried on a real wire**. The Wi-Fi of 0.5: lock and commands are tested on the PC; joining a router, TCP on the chip and saving in the flash are **not yet tried on a Pico**.
 
 ## 1. Wiring
 | Pico 2 W | TJA1021 | |
@@ -28,7 +28,7 @@ Hold BOOTSEL, plug the Pico in, copy `lin_adapter.uf2` to the drive that appears
 
 ```
 git clone -b 2.2.0 https://github.com/raspberrypi/pico-sdk.git
-git -C pico-sdk submodule update --init lib/tinyusb lib/cyw43-driver
+git -C pico-sdk submodule update --init lib/tinyusb lib/cyw43-driver lib/lwip
 cmake -S . -B build -G Ninja -DPICO_SDK_PATH=<path>/pico-sdk
 cmake --build build                    # build/lin_adapter.uf2
 ```
@@ -41,6 +41,13 @@ The same firmware with a simulated bus and ECUs inside the chip. Only the USB ca
 - It sends every frame that the PC does not send itself, so there is always an answer and never a collision. To see *No response*, use a real bus.
 - The weight goes from 60 to 80 kg and back, the position from 100 to 150 mm. The passenger opens the buckle for 3 of 15 seconds.
 - SRS switches the belt lamps by what it hears from the seats, also when the PC plays them.
+
+### Wi-Fi
+Once over USB: CANStudio → Network Hardware → *Wi-Fi...*, or the commands `WIFI` and `KEY` of [docs/PROTOCOL.md](docs/PROTOCOL.md). After that the Pico only needs power and joins by itself. 2.4 GHz only.
+
+- Nobody gets in without the key that `KEY` hands out over USB. The lines themselves are not encrypted.
+- The Wi-Fi password and the key are in the flash, readable for whoever has the Pico in his hands. `WIFI -` deletes the password. Loading another firmware keeps them.
+- The timing on the bus does not depend on the Wi-Fi. When the PC is not heard for 2 s, the adapter closes the channel.
 
 ### The LED
 | LED | |
@@ -69,11 +76,12 @@ python tools/lintool.py master         # plays SRS and SeatDrv
 | `src/lin/led.c` | what the LED shows |
 | `src/lin/proto.c` | the lines of [docs/PROTOCOL.md](docs/PROTOCOL.md) |
 | `src/sim/` | simulated bus and ECUs for `lin_adapter_sim.uf2` |
-| `src/pico/` | UART and pins, USB, the two loops |
+| `src/net/` | the lock of the Wi-Fi connection and its setup. Knows no chip |
+| `src/pico/` | UART and pins, USB, Wi-Fi (lwIP), the flash, the two loops |
 | `test/` | bus simulation, tests, `lin_sim` |
 | `tools/lintool.py` | tries the adapter without CANStudio |
 
-- **Core 1 only looks after the wire**, without interrupts; core 0 has USB. So USB can never delay a response.
+- **Core 1 only looks after the wire**, without interrupts; core 0 has USB and Wi-Fi. So they can never delay a response. The program runs in RAM, so that the big Wi-Fi code cannot push the LIN code out of the flash cache.
 - **What we send comes back.** LIN is one wire, so the adapter works on received bytes only, its own included. That shows a second node that talks at the same time, and a missing 12 V supply.
 - **The break is made at the pin** (output override), not with the UART: exact length, and the receiver goes on.
 - **A response starts 1.5 bits after the header** and is a copy of the data: a new `PUB` never mixes with a frame that is going out.
@@ -83,7 +91,7 @@ python tools/lintool.py master         # plays SRS and SeatDrv
 cmake -S . -B build-pc -DPC=ON && cmake --build build-pc && ctest --test-dir build-pc
 LIN_SIM=build-pc/lin_sim python3 test/test_tool.py          # Linux
 ```
-`lin_sim` is the adapter without hardware (Linux, macOS): the same code behind a pseudo terminal, `lin_sim srs` or `lin_sim seatpass` with an ECU on its bus.
+`lin_sim` is the adapter without hardware (Linux, macOS): the same code behind a pseudo terminal, `lin_sim srs` or `lin_sim seatpass` with an ECU on its bus, `lin_sim srs net` also over TCP.
 
 ## 6. Not done
-Wi-Fi, errors on purpose (`FAULT`), diagnostics (LinTp), event-triggered frames, a correction of the baud rate from the sync byte (Pico and ECU both have crystals).
+Errors on purpose (`FAULT`), diagnostics (LinTp), event-triggered frames, a correction of the baud rate from the sync byte (Pico and ECU both have crystals).

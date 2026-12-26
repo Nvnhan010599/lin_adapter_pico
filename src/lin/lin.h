@@ -122,6 +122,8 @@ typedef struct {
     lin_event_t ev[LIN_EVENTS];
     uint16_t    ev_head, ev_count;
     uint32_t    ev_lost;
+
+    const void *owner;                   /* whoever has opened the channel; used by proto.c only */
 } lin_t;
 
 uint8_t lin_pid(uint8_t id);
