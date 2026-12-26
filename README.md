@@ -6,7 +6,7 @@ Connects a PC to a LIN bus over USB. It is a **monitor**, a **slave** or a **mas
 PC ── USB (COM port) ── Pico 2 W ── TJA1021 ══ LIN ══ ECU
 ```
 
-**State:** version 0.4. Tested on the PC with a bus that is simulated bit by bit; **not yet tried on a real Pico or a real bus**.
+**State:** version 0.4. `lin_adapter_sim.uf2` has run on a real Pico 2 W with CANStudio (26 Dec 2026: USB, protocol, LED, both cores). The real bus (`lin_adapter.uf2` with transceiver) is only tested on the PC, bit by bit; **not yet tried on a real wire**.
 
 ## 1. Wiring
 | Pico 2 W | TJA1021 | |
