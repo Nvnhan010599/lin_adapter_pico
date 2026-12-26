@@ -4,8 +4,10 @@
  *   lin_sim srs        with an ECU that is the master of examples' SafeCar network
  *   lin_sim seatpass   with a passenger seat, a slave
  *   lin_sim chip       as lin_adapter_sim.uf2: bus and ECUs of src/sim
+ * The pins are wired in pairs, see pins.h.
  * Prints the name of the port to open. */
 #define _GNU_SOURCE
+#include "pins.h"
 #include "proto.h"
 #include "sim.h"
 #include "wire.h"
@@ -20,6 +22,7 @@
 static wire_t      W;
 static wire_node_t AdapterNode, EcuNode;
 static lin_t       Adapter, Ecu;
+static io_t        Io;
 static proto_t     AdapterProto, EcuProto;
 
 static void tell_ecu(const char *const *lines)
@@ -62,7 +65,9 @@ int main(int argc, char **argv)
     W.now = 1000000u;
     wire_add(&W, &AdapterNode, &Adapter, 19200u);
     lin_init(&Adapter, &Wire_Port, &AdapterNode);
-    proto_init(&AdapterProto, &Adapter, "SIM", "0.4", NULL, NULL);
+    proto_init(&AdapterProto, &Adapter, "SIM", "0.5", NULL, NULL);
+    io_init(&Io, &Test_Pins);
+    proto_use_io(&AdapterProto, &Io);
     bool chip = (argc > 1) && (strcmp(argv[1], "chip") == 0);
     if (chip) {
         lin_init(&Adapter, &Sim_Port, NULL);

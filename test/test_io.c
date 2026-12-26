@@ -1,0 +1,210 @@
+/* test_io.c - the pins, driven by the lines of the protocol */
+#include "pins.h"
+#include "proto.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+static int Fails, Checks;
+#define CHECK(c) do { Checks++; if (!(c)) { Fails++; printf("FAIL %s:%d %s\n", __func__, __LINE__, #c); } } while (0)
+#define SAY(line, reply) do { Checks++; const char *g_ = say(line); \
+    if (strcmp(g_, reply) != 0) { Fails++; printf("FAIL %s:%d %s\n  got  \"%s\"\n  want \"%s\"\n", __func__, __LINE__, line, g_, reply); } } while (0)
+
+static void p_baud(void *c, uint32_t b) { (void)c; (void)b; }
+static void p_tx(void *c, uint8_t b)    { (void)c; (void)b; }
+static void p_bool(void *c, bool b)     { (void)c; (void)b; }
+static const lin_port_t NoWire = { p_baud, p_tx, p_bool, p_bool };
+
+static lin_t    L;
+static io_t     Io;
+static proto_t  P;
+static uint64_t Now;
+static bool     Reads = true;
+
+/* what was said since the last call, lines joined by | */
+static const char *heard(void)
+{
+    static char text[20000];
+    size_t      n, k = 0u;
+    const char *s;
+    while (Reads && (s = proto_output(&P, &n), n > 0u)) {
+        if (n > sizeof(text) - 1u - k) { n = sizeof(text) - 1u - k; }
+        memcpy(&text[k], s, n);
+        k += n;
+        proto_sent(&P, n);
+    }
+    text[(k > 0u) ? (k - 1u) : 0u] = '\0';
+    for (char *c = text; *c != '\0'; c++) { if (*c == '\n') { *c = '|'; } }
+    return text;
+}
+
+static const char *say(const char *s)
+{
+    (void)heard();
+    for (; *s != '\0'; s++) { proto_feed(&P, *s, Now); }
+    proto_feed(&P, '\n', Now);
+    return heard();
+}
+
+static const char *run_us(uint32_t us)
+{
+    for (uint64_t end = Now + us; Now < end;) { Now += 50u; proto_poll(&P, Now); }
+    return heard();
+}
+
+static void start(void)
+{
+    memset(Pin, 0, sizeof(Pin));
+    Now = 1000000u;
+    lin_init(&L, &NoWire, NULL);
+    proto_init(&P, &L, "SIM", "0", NULL, NULL);
+    io_init(&Io, &Test_Pins);
+    proto_use_io(&P, &Io);
+    SAY("PIN 8 DO 0", "ERR PIN STATE");
+    SAY("HELLO 2 x", "WELCOME 2 SIM 0");
+}
+
+static void test_outputs(void)
+{
+    start();
+    SAY("SET 8 1", "ERR SET STATE");
+    SAY("PIN 8 DO 1", "OK PIN");
+    CHECK((Pin[8].mode == 'o') && (Pin[8].value == 1u));
+    SAY("SET 8 0", "OK SET");
+    CHECK(Pin[8].value == 0u);
+    SAY("SET 8 2", "ERR SET RANGE");
+    SAY("SET 9 1", "ERR SET UNKNOWN");
+    SAY("SET 99 1", "ERR SET UNKNOWN");
+    SAY("PIN 2 PWM 0 1000", "OK PIN");
+    SAY("SET 2 2550", "OK SET");
+    CHECK((Pin[2].mode == 'p') && (Pin[2].value == 2550u) && (Pin[2].hz == 1000u));
+    SAY("SET 2 10001", "ERR SET RANGE");
+    SAY("PIN 8 OFF", "OK PIN");
+    CHECK(Pin[8].mode == 'z');
+    SAY("SET 8 1", "ERR SET UNKNOWN");
+}
+
+static void test_bad_lines(void)
+{
+    start();
+    static const char *const syntax[] = { "PIN 8 DO", "PIN 8 DO x", "PIN 8 DO 0 1", "PIN x OFF", "PIN 8 OFF 1", "PIN 8 DI", "PIN 8 DI DOWN",
+        "PIN 8 PWM 0", "PIN 8 WHAT 1", "PIN 26 AI" };
+    static const char *const range[] = { "PIN 4 DO 0", "PIN 5 DI UP", "PIN 6 OFF", "PIN 23 DO 0", "PIN 25 DI UP", "PIN 29 AI 10", "PIN 31 OFF",
+        "PIN 8 AI 10", "PIN 26 AI 0", "PIN 26 AI 60001", "PIN 30 DO 0", "PIN 8 DO 2", "PIN 8 PWM 10001 100", "PIN 8 PWM 0 9", "PIN 8 PWM 0 100001" };
+    for (size_t i = 0u; i < sizeof(syntax) / sizeof(syntax[0]); i++) { SAY(syntax[i], "ERR PIN SYNTAX"); }
+    for (size_t i = 0u; i < sizeof(range) / sizeof(range[0]); i++) { SAY(range[i], "ERR PIN RANGE"); }
+    SAY("TIME", "TIME -");
+    for (unsigned i = 0u; i < IO_PINS; i++) { CHECK(Pin[i].mode == 0); }         /* nothing was touched */
+}
+
+static void test_pwm_slices(void)
+{
+    start();
+    SAY("PIN 8 PWM 0 1000", "OK PIN");
+    SAY("PIN 9 PWM 0 2000", "ERR PIN BUSY");         /* same slice, other frequency */
+    SAY("PIN 9 PWM 0 1000", "OK PIN");
+    SAY("PIN 10 PWM 0 2000", "OK PIN");
+    SAY("PIN 2 PWM 0 50", "OK PIN");
+    SAY("PIN 18 PWM 0 50", "ERR PIN BUSY");          /* the same output as GP2 */
+    SAY("PIN 19 PWM 0 50", "OK PIN");
+    SAY("PIN 2 PWM 0 50", "OK PIN");
+    static const uint32_t hz[] = { 10u, 50u, 333u, 1000u, 20000u, 99999u, 100000u };
+    for (size_t i = 0u; i < sizeof(hz) / sizeof(hz[0]); i++) {
+        uint32_t d, top;
+        io_pwm_calc(150000000u, hz[i], &d, &top);
+        double is = 150e6 * 16.0 / d / (top + 1.0);
+        CHECK((d >= 16u) && (d < 4096u) && (top <= 65534u) && (is > hz[i] * 0.999) && (is < hz[i] * 1.001));
+        CHECK(top >= 1000u);                         /* steps of 0.1 % or finer */
+    }
+}
+
+static void test_inputs(void)
+{
+    start();
+    SAY("PIN 8 DO 0", "OK PIN");
+    SAY("PIN 16 DI UP", "OK PIN");
+    CHECK(strcmp(run_us(5000u), "IN 1000050 16 0") == 0);        /* the first level at once, then only changes */
+    SAY("PIN 17 DI UP", "OK PIN");
+    CHECK(strcmp(run_us(5000u), "IN 1005050 17 1") == 0);        /* open: the pull-up */
+    (void)say("SET 8 1");
+    CHECK(strcmp(run_us(5000u), "IN 1010050 16 1") == 0);
+    int  n = 0;
+    char last = '?';
+    for (unsigned i = 0u; i < 1000u; i++) {                      /* 100 ms of 5 kHz: at most one report per ms */
+        Pin[8].value ^= 1u;
+        for (const char *s = run_us(100u); *s != '\0'; s++) { n += (*s == 'I'); last = *s; }
+    }
+    CHECK((n >= 45) && (n <= 101));
+    Pin[8].value = (last == '1') ? 0u : 1u;
+    const char *s = run_us(2000u);
+    CHECK((*s == 'I') && (s[strlen(s) - 1u] == (char)('0' + Pin[8].value)));     /* the last level always arrives */
+}
+
+static void test_analog(void)
+{
+    start();
+    SAY("PIN 2 PWM 5000 1000", "OK PIN");
+    SAY("PIN 26 AI 10", "OK PIN");
+    SAY("PIN 30 AI 1000", "OK PIN");
+    const char *s = run_us(100000u);
+    CHECK(strstr(s, " 30 706") != NULL);
+    int n = 0;
+    for (const char *p = s; (p = strstr(p, " 26 1650")) != NULL; p++) { n++; }
+    CHECK((n >= 10) && (n <= 11));
+}
+
+static void test_pc_goes_away(void)
+{
+    start();
+    SAY("PIN 8 DO 1", "OK PIN");
+    SAY("PIN 2 PWM 500 1000", "OK PIN");
+    SAY("PIN 16 DI UP", "OK PIN");
+    SAY("SET 8 0", "OK SET");
+    SAY("SET 2 9000", "OK SET");
+    SAY("TIME", "TIME 1000000");
+    (void)run_us(1900000u);
+    CHECK((Pin[8].value == 0u) && (Pin[2].value == 9000u));
+    (void)run_us(200000u);
+    CHECK((Pin[8].value == 1u) && (Pin[2].value == 500u) && (Pin[8].mode == 'o') && (Pin[16].mode == 'z'));
+    SAY("TIME", "TIME -");
+    SAY("SET 8 0", "ERR SET STATE");
+    SAY("PIN 8 DO 1", "OK PIN");
+    SAY("SET 8 0", "OK SET");
+    proto_disconnect(&P);
+    CHECK(Pin[8].value == 1u);
+    SAY("HELLO 2 x", "WELCOME 2 SIM 0");
+    SAY("PIN 8 DO 0", "OK PIN");
+    SAY("SET 8 1", "OK SET");
+    SAY("HELLO 2 y", "WELCOME 2 SIM 0");
+    CHECK(Pin[8].value == 0u);
+    SAY("CLOSE", "ERR CLOSE STATE");                             /* the pins do not need the LIN channel */
+}
+
+static void test_pc_does_not_read(void)
+{
+    start();
+    SAY("PIN 8 DO 0", "OK PIN");
+    SAY("PIN 16 DI UP", "OK PIN");
+    SAY("PIN 26 AI 1", "OK PIN");
+    Reads = false;
+    for (int i = 0; i < 20; i++) { P.last_line = Now; (void)run_us(100000u); }
+    CHECK(proto_ready(&P));                                      /* room for an answer is left */
+    Pin[8].value = 1u;
+    (void)run_us(5000u);
+    Reads = true;
+    (void)heard();
+    CHECK(strstr(run_us(5000u), " 16 1") != NULL);
+}
+
+int main(void)
+{
+    test_outputs();
+    test_bad_lines();
+    test_pwm_slices();
+    test_inputs();
+    test_analog();
+    test_pc_goes_away();
+    test_pc_does_not_read();
+    printf("%d checks, %d failures\n", Checks, Fails);
+    return (Fails == 0) ? 0 : 1;
+}

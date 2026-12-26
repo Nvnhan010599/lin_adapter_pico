@@ -6,7 +6,7 @@ Connects a PC to a LIN bus over USB. It is a **monitor**, a **slave** or a **mas
 PC ── USB (COM port) ── Pico 2 W ── TJA1021 ══ LIN ══ ECU
 ```
 
-**State:** version 0.4. `lin_adapter_sim.uf2` has run on a real Pico 2 W with CANStudio (26 Dec 2026: USB, protocol, LED, both cores). The real bus (`lin_adapter.uf2` with transceiver) is only tested on the PC, bit by bit; **not yet tried on a real wire**.
+**State:** version 0.5 (new: the pins, section 1b; tested on the PC, **not yet on a real Pico**). `lin_adapter_sim.uf2` has run on a real Pico 2 W with CANStudio (26 Dec 2026: USB, protocol, LED, both cores). The real bus (`lin_adapter.uf2` with transceiver) is only tested on the PC, bit by bit; **not yet tried on a real wire**.
 
 ## 1. Wiring
 | Pico 2 W | TJA1021 | |
@@ -20,6 +20,25 @@ PC ── USB (COM port) ── Pico 2 W ── TJA1021 ══ LIN ══ ECU
 
 - The chip must be a TJA1021**/20** for 19200 baud; the /10 only reaches about 10400.
 - Exactly one node, the master, has 1 kΩ in series with a diode from 12 V to LIN. Some modules have it behind a jumper.
+
+## 1b. Pins for the PC
+Besides LIN, the PC can use the other pins: play switches and sensors for an ECU, watch its outputs. They work without a transceiver, and in `lin_adapter_sim.uf2` as well.
+
+This is the usual wiring, the one CANStudio starts with. The firmware does not know it: every pin can be anything, only the analog inputs are fixed to GP26 to GP28.
+
+| Label | GP | Pin of the board | |
+|---|---|---|---|
+| DO1 .. DO8 | GP8 .. GP15 | 11, 12, 14, 15, 16, 17, 19, 20 | digital out |
+| DI1 .. DI7 | GP16 .. GP22 | 21, 22, 24, 25, 26, 27, 29 | digital in |
+| PWM1, PWM2 | GP2, GP7 | 4, 10 | PWM out, each with its own frequency |
+| AI1 .. AI3 | GP26 .. GP28 | 31, 32, 34 | analog in, 0 to 3.3 V |
+| spare | GP0, GP1, GP3 | 1, 2, 5 | |
+
+- **3.3 V only.** 12 V on a pin destroys the Pico. In between belong: for an input a divider (10 kΩ / 3.3 kΩ) and a 3.3 V Zener diode, for an output a transistor.
+- About 1 kΩ in series with every digital wire to another 3.3 V board, in case both drive it or one has no power.
+- Until a program sets a pin up, it is an open input. A load that must be off then needs a resistor.
+- An output goes to its safe value when the program ends or hangs (2 s).
+- The ground of every board must be connected.
 
 ## 2. Firmware
 Hold BOOTSEL, plug the Pico in, copy `lin_adapter.uf2` to the drive that appears. It comes back as a COM port. The next time BOOTSEL is not needed: open the port with 1200 baud, and the drive is there.
@@ -48,6 +67,7 @@ The same firmware with a simulated bus and ECUs inside the chip. Only the USB ca
 | a flash every 0.5 s | not connected: no program has opened the channel |
 | 2 s on, 0.5 s off | connected, nothing on the bus, or the bus sleeps |
 | on | running: good frames |
+| 2 s on, 0.5 s off | also: connected, only the pins are used |
 | two flashes, pause | damaged frames, a second master, or nobody answers |
 | three flashes, pause | the adapter does not hear itself: 12 V, SLP_N, TXD/RXD, LIN shorted to ground |
 | always off | no power, no firmware, or it hangs |
@@ -67,6 +87,7 @@ python tools/lintool.py master         # plays SRS and SeatDrv
 |---|---|
 | `src/lin/lin.c` | the LIN channel: headers, responses, schedule, sleep. Knows no chip |
 | `src/lin/led.c` | what the LED shows |
+| `src/io/io.c` | the pins for the PC. Knows no chip |
 | `src/lin/proto.c` | the lines of [docs/PROTOCOL.md](docs/PROTOCOL.md) |
 | `src/sim/` | simulated bus and ECUs for `lin_adapter_sim.uf2` |
 | `src/pico/` | UART and pins, USB, the two loops |
@@ -83,7 +104,7 @@ python tools/lintool.py master         # plays SRS and SeatDrv
 cmake -S . -B build-pc -DPC=ON && cmake --build build-pc && ctest --test-dir build-pc
 LIN_SIM=build-pc/lin_sim python3 test/test_tool.py          # Linux
 ```
-`lin_sim` is the adapter without hardware (Linux, macOS): the same code behind a pseudo terminal, `lin_sim srs` or `lin_sim seatpass` with an ECU on its bus.
+`lin_sim` is the adapter without hardware (Linux, macOS): the same code behind a pseudo terminal, `lin_sim srs` or `lin_sim seatpass` with an ECU on its bus. Its pins are wired in pairs: GP8..14 to GP16..22, GP2 to GP26.
 
 ## 6. Not done
 Wi-Fi, errors on purpose (`FAULT`), diagnostics (LinTp), event-triggered frames, a correction of the baud rate from the sync byte (Pico and ECU both have crystals).

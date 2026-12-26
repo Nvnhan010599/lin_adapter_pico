@@ -10,6 +10,13 @@
 static void lock(proto_t *p)   { if (p->lock != NULL)   { p->lock(); } }
 static void unlock(proto_t *p) { if (p->unlock != NULL) { p->unlock(); } }
 
+static void pins_safe(proto_t *p)
+{
+    if (p->io != NULL) {
+        io_safe(p->io);
+    }
+}
+
 /* ------------------------------ output ------------------------------ */
 static void put(proto_t *p, const char *fmt, ...)
 {
@@ -134,6 +141,7 @@ static int cmd_hello(proto_t *p, char **w, uint64_t now)
     lock(p);
     lin_close(p->lin);
     unlock(p);
+    pins_safe(p);
     p->hello = (strcmp(w[1], PROTO_VERSION) == 0);
     if (p->hello) {
         put(p, "WELCOME %s %s %s", PROTO_VERSION, p->model, p->firmware);
@@ -290,6 +298,66 @@ static int cmd_wake(proto_t *p, char **w, uint64_t now)
     return lin_wake(p->lin, now);
 }
 
+/* ------------------------------ pins ------------------------------ */
+static int io_answer(io_ret_t r)
+{
+    static const lin_ret_t as[] = { LIN_OK, LIN_ERR_STATE, LIN_ERR_RANGE, LIN_ERR_UNKNOWN, LIN_ERR_BUSY };
+    return (int)as[r];
+}
+
+/* PIN <gp> OFF | DI <UP|NONE> | DO <safe> | PWM <safe> <hz> | AI <ms> */
+static int cmd_pin(proto_t *p, char **w, uint64_t now)
+{
+    uint32_t  pin, a = 0u, b = 0u;
+    io_mode_t mode;
+    size_t    n = 3u;
+    while ((n < MAX_WORDS) && (w[n] != NULL)) {
+        n++;
+    }
+    if (!read_dec(w[1], &pin)) {
+        return SYNTAX;
+    }
+    if ((strcmp(w[2], "OFF") == 0) && (n == 3u)) {
+        mode = IO_OFF;
+    } else if ((strcmp(w[2], "DI") == 0) && (n == 4u) && ((strcmp(w[3], "UP") == 0) || (strcmp(w[3], "NONE") == 0))) {
+        mode = IO_DI;
+        b    = (w[3][0] == 'U') ? 1u : 0u;
+    } else if ((strcmp(w[2], "DO") == 0) && (n == 4u) && read_dec(w[3], &a)) {
+        mode = IO_DO;
+    } else if ((strcmp(w[2], "PWM") == 0) && (n == 5u) && read_dec(w[3], &a) && read_dec(w[4], &b)) {
+        mode = IO_PWM;
+    } else if ((strcmp(w[2], "AI") == 0) && (n == 4u) && read_dec(w[3], &b)) {
+        mode = IO_AI;
+    } else {
+        return SYNTAX;
+    }
+    if (p->io == NULL) {
+        return LIN_ERR_UNKNOWN;
+    }
+    return p->hello ? io_answer(io_setup(p->io, pin, mode, a, b, now)) : (int)LIN_ERR_STATE;
+}
+
+static int cmd_set(proto_t *p, char **w, uint64_t now)
+{
+    uint32_t pin, value;
+    (void)now;
+    if (!read_dec(w[1], &pin) || !read_dec(w[2], &value)) {
+        return SYNTAX;
+    }
+    return (p->io != NULL) ? io_answer(io_set(p->io, pin, value)) : (int)LIN_ERR_UNKNOWN;
+}
+
+static int cmd_time(proto_t *p, char **w, uint64_t now)
+{
+    (void)w;
+    if ((p->io != NULL) && p->io->on) {
+        put(p, "TIME %llu", (unsigned long long)now);
+    } else {
+        put(p, "TIME -");
+    }
+    return SILENT;
+}
+
 static int cmd_ping(proto_t *p, char **w, uint64_t now)
 {
     (void)w;
@@ -304,7 +372,7 @@ static int cmd_ping(proto_t *p, char **w, uint64_t now)
 static const struct {
     const char *name;
     uint8_t     words, optional;
-    bool        locks;                   /* takes the lock itself */
+    bool        locks;                   /* takes the lock itself, or needs none */
     int       (*run)(proto_t *p, char **w, uint64_t now);
 } Commands[] = {
     { "HELLO", 3u, 0u, true,  cmd_hello }, { "OPEN",  3u, 0u, false, cmd_open },  { "CLOSE", 1u, 0u, false, cmd_close },
@@ -312,6 +380,7 @@ static const struct {
     { "UNPUB", 2u, 0u, false, cmd_unpub }, { "SLOT",  4u, 1u, false, cmd_slot },  { "CLEAR", 2u, 0u, false, cmd_clear },
     { "RUN",   2u, 0u, false, cmd_run },   { "ONCE",  2u, 0u, false, cmd_once },  { "SLEEP", 1u, 0u, false, cmd_sleep },
     { "WAKE",  1u, 0u, false, cmd_wake },
+    { "PIN",   3u, 2u, true,  cmd_pin },   { "SET",   3u, 0u, true,  cmd_set },   { "TIME",  1u, 0u, true,  cmd_time },
 };
 
 static void execute(proto_t *p, uint64_t now)
@@ -399,6 +468,7 @@ void proto_poll(proto_t *p, uint64_t now)
         lock(p);
         lin_close(p->lin);
         unlock(p);
+        pins_safe(p);
     }
     while (PROTO_OUT - p->count >= 2u * REPLY_ROOM) {        /* leaves room for an answer */
         lin_event_t e;
@@ -416,6 +486,10 @@ void proto_poll(proto_t *p, uint64_t now)
             break;
         }
     }
+    io_event_t e;                        /* what does not fit now is not lost: the pin is looked at again */
+    while ((p->io != NULL) && (PROTO_OUT - p->count >= 2u * REPLY_ROOM) && io_event(p->io, &e, now)) {
+        put(p, "IN %llu %u %lu", (unsigned long long)e.ts, (unsigned)e.pin, (unsigned long)e.value);
+    }
 }
 
 void proto_disconnect(proto_t *p)
@@ -425,12 +499,15 @@ void proto_disconnect(proto_t *p)
     p->lin->ev_count = 0u;
     p->lin->ev_lost  = 0u;
     unlock(p);
+    pins_safe(p);
     p->hello    = false;
     p->len      = 0u;
     p->too_long = false;
     p->head     = 0u;
     p->count    = 0u;
 }
+
+void proto_use_io(proto_t *p, io_t *io) { p->io = io; }
 
 void proto_init(proto_t *p, lin_t *lin, const char *model, const char *firmware, void (*lock_fn)(void), void (*unlock_fn)(void))
 {

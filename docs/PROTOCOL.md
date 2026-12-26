@@ -5,7 +5,7 @@ One ASCII line per command, answer or event. The adapter does everything that mu
 ## Rules
 - At most 128 characters, ended by `\n` (`\r\n` is accepted). Fields are separated by exactly one space. Keywords in capitals.
 - `<id>`: LIN ID without parity, two hex digits, `00`..`3F`. `<cs>`: `E` enhanced, `C` classic. `<data>`: 1 to 8 bytes in hex without spaces. `-`: nothing.
-- **Every command gets exactly one answer, in order**: `OK <command>` or `ERR <command> <code>`; `HELLO` gets `WELCOME`, `PING` gets `PONG`. An unknown command gets `ERR ? SYNTAX`. An empty line is ignored: send one before `HELLO` to end the half line of a program that was here before.
+- **Every command gets exactly one answer, in order**: `OK <command>` or `ERR <command> <code>`; `HELLO` gets `WELCOME`, `PING` gets `PONG`, `TIME` gets `TIME`. An unknown command gets `ERR ? SYNTAX`. An empty line is ignored: send one before `HELLO` to end the half line of a program that was here before.
 - Events may come between two answers. Ignore events with a keyword you do not know.
 - Serial port: 115200 8N1 (USB ignores it), DTR on. Opening the port with **1200 baud** starts the boot loader.
 
@@ -44,6 +44,27 @@ After `OPEN` a master listens for 500 ms: a `RUN` in that time is answered at on
 
 A master answers only its own headers, never those of another master.
 
+## Pins (since firmware 0.5)
+Digital, PWM and analog pins, for the PC to play switches and sensors and to watch outputs of an ECU. They need `HELLO`, but no `OPEN`: they work with and without LIN. An older firmware answers `ERR ? SYNTAX`.
+
+| Command | |
+|---|---|
+| `PIN <gp> DI <UP\|NONE>` | digital input, with pull-up or without. Reports its level at once and every change |
+| `PIN <gp> DO <safe>` | digital output, `0` or `1` |
+| `PIN <gp> PWM <safe> <hz>` | PWM output. Duty 0 to 10000 (0.01 %), 10 to 100000 Hz |
+| `PIN <gp> AI <ms>` | analog input, GP26 to GP28 or 30; one value every 1 to 60000 ms |
+| `PIN <gp> OFF` | open input |
+| `SET <gp> <value>` | level or duty of an output. `UNKNOWN`: not an output. `STATE`: no `PIN` since the outputs went to their safe value |
+| `TIME` | `TIME <now>`, or `TIME -` when no pin is in use or the outputs went to their safe value |
+
+Event: `IN <now> <gp> <value>`; the value is the level, or millivolts (average of 16 samples).
+
+- `<gp>` is decimal: 0 to 3, 7 to 22, 26 to 28, and 30 for the temperature sensor of the chip. LIN has 4 to 6. Everything else: `RANGE`.
+- `<now>`: microseconds since the adapter was switched on. It is not the `<ts>` of the LIN events; `OPEN` does not change it.
+- **Safe value:** an output takes it with `PIN`, and again after `HELLO`, when the port is closed, and after 2 s without any line from the PC. Inputs are switched off then. After a reset, every pin is an open input until `PIN`.
+- `BUSY`: two pins with the same (`gp` / 2) modulo 8 have the same PWM frequency; GP(n) and GP(n+16) cannot both be PWM.
+- An input reports at most once per millisecond, and always the level it has in the end. Shorter pulses can be missed.
+
 ## Events
 | Event | |
 |---|---|
@@ -77,7 +98,7 @@ They are 1 (recessive), in the frames of the PC as in those of an ECU (LIN; AUTO
 ## Example: two seats for an ECU that is the master
 ```
 > HELLO 2 CANStudio
-< WELCOME 2 PICO2W 0.4
+< WELCOME 2 PICO2W 0.5
 > OPEN 19200 SLAVE
 < OK OPEN
 > FRAME 10 2 E

@@ -2,16 +2,18 @@
 #ifndef PROTO_H
 #define PROTO_H
 
+#include "io.h"
 #include "lin.h"
 #include <stddef.h>
 
 #define PROTO_VERSION   "2"
 #define PROTO_LINE      128u             /* longest line, without its end */
 #define PROTO_OUT       8192u
-#define PROTO_WATCHDOG  2000000u         /* us without a line from the PC: the channel is closed */
+#define PROTO_WATCHDOG  2000000u         /* us without a line from the PC: the channel is closed, the outputs take their safe value */
 
 typedef struct {
     lin_t      *lin;
+    io_t       *io;                      /* or NULL; belongs to the core of this protocol, needs no lock */
     const char *model;
     const char *firmware;
     void      (*lock)(void);             /* around every call of lin_...; may be NULL */
@@ -28,6 +30,9 @@ typedef struct {
 } proto_t;
 
 void proto_init(proto_t *p, lin_t *lin, const char *model, const char *firmware, void (*lock)(void), void (*unlock)(void));
+
+/* the pins, if there are any; after proto_init */
+void proto_use_io(proto_t *p, io_t *io);
 
 /* TRUE: another character may be fed. FALSE: the PC does not read, there is no room for an answer. */
 bool proto_ready(const proto_t *p);
