@@ -204,6 +204,17 @@ static void timer_off(io_t *io, double handle)
 /* ------------------------------ one handler ------------------------------ */
 static bool is_false(double v) { return (v == 0.0) || isnan(v); }
 
+/* a // b or a % b, to the last bit as Python does it: the rest has the sign of b */
+static double divided(double a, double b, bool want_rest)
+{
+    double rest = fmod(a, b), times = (a - rest) / b;
+    if ((rest != 0.0) && ((b < 0.0) != (rest < 0.0))) {
+        rest   += b;
+        times -= 1.0;
+    }
+    return want_rest ? rest : rint(times);
+}
+
 static bool same(double a, double b) { return (a == b) || (isnan(a) && isnan(b)); }
 
 #define NEED(n)     do { if (sp < (n)) { return VM_BAD; } } while (0)
@@ -267,8 +278,8 @@ static vm_error_t handler(io_t *io, uint32_t pc, double arg, uint16_t *line)
         case OP_SUB:   TWO(a - b); break;
         case OP_MUL:   TWO(a * b); break;
         case OP_DIV:   RATIO(a / b); break;
-        case OP_FDIV:  RATIO(floor(a / b)); break;
-        case OP_MOD:   RATIO(a - b * floor(a / b)); break;       /* the sign of b, as Python */
+        case OP_FDIV:  RATIO(divided(a, b, false)); break;
+        case OP_MOD:   RATIO(divided(a, b, true)); break;
         case OP_NEG:   ONE(-a); break;
         case OP_NOT:   NEED(1u); s[sp - 1u] = is_false(s[sp - 1u]) ? 1.0 : 0.0; break;
         case OP_ABS:   ONE(fabs(a)); break;
