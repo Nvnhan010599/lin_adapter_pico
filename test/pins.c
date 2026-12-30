@@ -22,7 +22,8 @@ static uint32_t mv(uint8_t p)
     if (p == IO_TEMP) {
         return 706u;                     /* 27 degrees */
     }
-    return ((p == 26u) && (Pin[2].mode == 'p')) ? (Pin[2].value * 3300u / IO_DUTY_MAX) : 0u;
+    const test_pin_t *from = &Pin[(p == 26u) ? 2u : (p == 27u) ? 15u : 7u];
+    return (from->mode == 'p') ? (from->value * 3300u / IO_DUTY_MAX) : ((from->mode == 'o') && (from->value != 0u)) ? 3300u : 0u;
 }
 
 const io_port_t Test_Pins = { off, in, out, put, get, pwm, duty, analog, mv };

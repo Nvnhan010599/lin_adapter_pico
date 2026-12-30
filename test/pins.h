@@ -1,5 +1,5 @@
-/* pins.h - simulated pins for the tests: GP8..GP14 are wired to GP16..GP22, GP2 (PWM, filtered) to GP26. An open input
- * reads its pull-up. */
+/* pins.h - simulated pins for the tests: GP8..GP14 are wired to GP16..GP22, GP15 to GP27, GP2 and GP7 to GP26
+ * and GP28 (PWM is filtered). An open input reads its pull-up. */
 #ifndef PINS_H
 #define PINS_H
 

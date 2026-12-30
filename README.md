@@ -112,7 +112,7 @@ python tools/lintool.py master         # plays SRS and SeatDrv
 cmake -S . -B build-pc -DPC=ON && cmake --build build-pc && ctest --test-dir build-pc
 LIN_SIM=build-pc/lin_sim python3 test/test_tool.py          # Linux
 ```
-`lin_sim` is the adapter without hardware (Linux, macOS): the same code behind a pseudo terminal, `lin_sim srs` or `lin_sim seatpass` with an ECU on its bus, `lin_sim srs net` also over TCP. Its pins are wired in pairs: GP8..14 to GP16..22, GP2 to GP26.
+`lin_sim` is the adapter without hardware (Linux, macOS): the same code behind a pseudo terminal, `lin_sim srs` or `lin_sim seatpass` with an ECU on its bus, `lin_sim srs net` also over TCP. Its pins are wired in pairs: GP8..14 to GP16..22, GP15 to GP27, GP2 to GP26, GP7 to GP28.
 
 ## 6. Not done
 Errors on purpose (`FAULT`), diagnostics (LinTp), event-triggered frames, a correction of the baud rate from the sync byte (Pico and ECU both have crystals).
