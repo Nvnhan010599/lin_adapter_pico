@@ -14,7 +14,10 @@
 #define IO_HZ_MIN       10u
 #define IO_HZ_MAX       100000u
 #define IO_AI_MS_MAX    60000u
-#define IO_GAP_US       1000u            /* one pin reports at most every millisecond, and always its last level */
+#define IO_GAP_US       1000u            /* without `edge`, or when it has missed some: at most one report per ms, and always the last level */
+#define IO_EDGE_US      500u             /* with `edge`: so many us per report in the long run, per pin */
+#define IO_BURST        200u             /* and so many at once */
+#define IO_NO_VALUE     0xFFFFFFFFu      /* mv: nothing measured yet */
 
 typedef enum { IO_OFF, IO_DI, IO_DO, IO_PWM, IO_AI } io_mode_t;
 typedef enum { IO_OK, IO_ERR_STATE, IO_ERR_RANGE, IO_ERR_UNKNOWN, IO_ERR_BUSY } io_ret_t;
@@ -28,7 +31,8 @@ typedef struct {
     void     (*pwm)(uint8_t pin, uint32_t hz, uint32_t duty);
     void     (*duty)(uint8_t pin, uint32_t hz, uint32_t duty);
     void     (*analog)(uint8_t pin);
-    uint32_t (*mv)(uint8_t pin);
+    uint32_t (*mv)(uint8_t pin);                     /* the mean since the last call, or IO_NO_VALUE */
+    bool     (*edge)(uint8_t *pin, bool *level, uint64_t *ts);       /* next change of an input that was caught; may be NULL */
 } io_port_t;
 
 typedef struct {
@@ -37,7 +41,9 @@ typedef struct {
     uint32_t value;                      /* last one reported, or put out */
     uint32_t safe;
     uint32_t arg;                        /* PWM: Hz; analog: period in us */
-    uint64_t at;                         /* DI: last report; AI: next sample */
+    uint64_t at;                         /* DI: last report; AI: next value */
+    uint32_t credit;                     /* DI: reports that are allowed now */
+    uint64_t credit_at;
 } io_pin_t;
 
 typedef struct {

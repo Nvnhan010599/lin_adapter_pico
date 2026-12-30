@@ -54,7 +54,7 @@ io_ret_t io_setup(io_t *io, uint32_t pin, io_mode_t mode, uint32_t safe, uint32_
     if ((mode == IO_OFF) && (p->mode == IO_OFF)) {
         return IO_OK;
     }
-    *p = (io_pin_t){ .mode = (uint8_t)mode, .safe = safe, .value = safe, .arg = arg, .at = now };
+    *p = (io_pin_t){ .mode = (uint8_t)mode, .safe = safe, .value = safe, .arg = arg, .at = now, .credit = IO_BURST, .credit_at = now };
     switch (mode) {
     case IO_DI:  io->port->in(n, arg != 0u); p->at = 0u;            break;
     case IO_DO:  io->port->out(n, safe != 0u);                      break;
@@ -113,10 +113,47 @@ void io_safe(io_t *io)
     }
 }
 
+/* a fast signal must not fill the way to the PC */
+static bool credit(io_pin_t *p, uint64_t ts)
+{
+    if (ts > p->credit_at) {
+        uint64_t more = (ts - p->credit_at) / IO_EDGE_US;
+        p->credit_at += more * IO_EDGE_US;
+        p->credit     = (more >= IO_BURST - p->credit) ? IO_BURST : (p->credit + (uint32_t)more);
+    }
+    if (p->credit == 0u) {
+        return false;
+    }
+    p->credit--;
+    return true;
+}
+
+/* A change that was left out is no harm: the level at the end is looked at below */
+static bool edge_event(io_t *io, io_event_t *e)
+{
+    uint8_t  i;
+    bool     level;
+    uint64_t ts;
+    while ((io->port->edge != NULL) && io->port->edge(&i, &level, &ts)) {
+        io_pin_t *p = &io->pin[i];
+        if ((p->mode != IO_DI) || !p->told || ((uint32_t)level == p->value) || !credit(p, ts)) {
+            continue;
+        }
+        p->value = level;
+        p->at    = ts;
+        *e = (io_event_t){ ts, i, level };
+        return true;
+    }
+    return false;
+}
+
 bool io_event(io_t *io, io_event_t *e, uint64_t now)
 {
     if (!io->on) {
         return false;
+    }
+    if (edge_event(io, e)) {
+        return true;
     }
     for (uint32_t k = 0u; k < IO_PINS; k++) {
         uint8_t   i = io->next;
@@ -130,7 +167,11 @@ bool io_event(io_t *io, io_event_t *e, uint64_t now)
             p->value = v;
             p->at    = now;
         } else if ((p->mode == IO_AI) && (now >= p->at)) {
-            p->value = io->port->mv(i);
+            uint32_t mv = io->port->mv(i);
+            if (mv == IO_NO_VALUE) {
+                continue;
+            }
+            p->value = mv;
             p->at    = (now >= p->at + p->arg) ? (now + p->arg) : (p->at + p->arg);      /* no backlog */
         } else {
             continue;

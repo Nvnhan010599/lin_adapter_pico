@@ -6,7 +6,7 @@ Connects a PC to a LIN bus over USB or Wi-Fi. It is a **monitor**, a **slave** o
 PC ── USB (COM port) or Wi-Fi ── Pico 2 W ── TJA1021 ══ LIN ══ ECU
 ```
 
-**State:** version 0.6.1. On a real Pico 2 W with Windows 11, 30 Dec 2026, `tests/hw_pico.py` of CANStudio has passed: all pins of section 1b with wires between them, USB, Wi-Fi (joining, lock, settings kept in the flash), and the LIN master with GP4 wired to GP5 instead of a transceiver (worst deviation of a 50 ms period: 2 us). Over Wi-Fi a change of the pins takes 4 ms, and up to 0.3 s when a packet is lost (16 of 2000). **Not yet tried: a transceiver and a real LIN wire.**
+**State:** version 0.7 (new: changes of inputs are caught by an interrupt with a time of their own, analog values are means over all the time by DMA, 64 KB buffer to the PC, `SET` answers with its time; **not yet tried on a Pico**). What follows is about 0.6.1. On a real Pico 2 W with Windows 11, 30 Dec 2026, `tests/hw_pico.py` of CANStudio has passed: all pins of section 1b with wires between them, USB, Wi-Fi (joining, lock, settings kept in the flash), and the LIN master with GP4 wired to GP5 instead of a transceiver (worst deviation of a 50 ms period: 2 us). Over Wi-Fi a change of the pins takes 4 ms, and up to 0.3 s when a packet is lost (16 of 2000). **Not yet tried: a transceiver and a real LIN wire.**
 
 ## 1. Wiring
 | Pico 2 W | TJA1021 | |
@@ -102,7 +102,7 @@ python tools/lintool.py master         # plays SRS and SeatDrv
 | `test/` | bus simulation, tests, `lin_sim` |
 | `tools/lintool.py` | tries the adapter without CANStudio |
 
-- **Core 1 only looks after the wire**, without interrupts; core 0 has USB and Wi-Fi. So they can never delay a response. The program runs in RAM, so that the big Wi-Fi code cannot push the LIN code out of the flash cache.
+- **Core 1 only looks after the wire**, without interrupts; core 0 has USB and Wi-Fi. So they can never delay a response. The program runs in RAM, so that the big Wi-Fi code cannot push the LIN code out of the flash cache; only what is loaded into the Wi-Fi chip at the start (225 KB) stays in the flash. Interrupts and DMA belong to core 0.
 - **What we send comes back.** LIN is one wire, so the adapter works on received bytes only, its own included. That shows a second node that talks at the same time, and a missing 12 V supply.
 - **The break is made at the pin** (output override), not with the UART: exact length, and the receiver goes on.
 - **A response starts 1.5 bits after the header** and is a copy of the data: a new `PUB` never mixes with a frame that is going out.

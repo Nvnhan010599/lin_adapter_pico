@@ -82,7 +82,7 @@ static void net_open(void)
     for (unsigned i = 0u; i < NET_SESSIONS; i++) {
         Sock[i] = -1;
     }
-    net_init(&Net, &NetPort, "LIN-SIM", NULL, &Adapter, "SIM", "0.6.1", NULL, NULL);
+    net_init(&Net, &NetPort, "LIN-SIM", NULL, &Adapter, "SIM", "0.7", NULL, NULL);
     proto_use_io(&Net.proto, &Io);
     AdapterProto.more     = net_command;
     AdapterProto.more_ctx = &Net;
@@ -157,7 +157,7 @@ int main(int argc, char **argv)
     W.now = 1000000u;
     wire_add(&W, &AdapterNode, &Adapter, 19200u);
     lin_init(&Adapter, &Wire_Port, &AdapterNode);
-    proto_init(&AdapterProto, &Adapter, "SIM", "0.6.1", NULL, NULL);
+    proto_init(&AdapterProto, &Adapter, "SIM", "0.7", NULL, NULL);
     io_init(&Io, &Test_Pins);
     proto_use_io(&AdapterProto, &Io);
     bool chip = (argc > 1) && (strcmp(argv[1], "chip") == 0);

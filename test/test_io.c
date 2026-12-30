@@ -24,7 +24,7 @@ static bool     Reads = true;
 /* what was said since the last call, lines joined by | */
 static const char *heard(void)
 {
-    static char text[20000];
+    static char text[2u * PROTO_OUT];
     size_t      n, k = 0u;
     const char *s;
     while (Reads && (s = proto_output(&P, &n), n > 0u)) {
@@ -45,6 +45,15 @@ static const char *say(const char *s)
     proto_feed(&P, '\n', Now);
     return heard();
 }
+
+/* an answer with the time: OK SET <now> */
+static const char *set(const char *s)
+{
+    static char want[40];
+    (void)snprintf(want, sizeof(want), "OK SET %llu", (unsigned long long)Now);
+    return (strcmp(say(s), want) == 0) ? "OK SET" : heard();
+}
+#define SET(line) do { Checks++; if (strcmp(set(line), "OK SET") != 0) { Fails++; printf("FAIL %s:%d %s\n", __func__, __LINE__, line); } } while (0)
 
 static const char *run_us(uint32_t us)
 {
@@ -70,13 +79,13 @@ static void test_outputs(void)
     SAY("SET 8 1", "ERR SET STATE");
     SAY("PIN 8 DO 1", "OK PIN");
     CHECK((Pin[8].mode == 'o') && (Pin[8].value == 1u));
-    SAY("SET 8 0", "OK SET");
+    SET("SET 8 0");
     CHECK(Pin[8].value == 0u);
     SAY("SET 8 2", "ERR SET RANGE");
     SAY("SET 9 1", "ERR SET UNKNOWN");
     SAY("SET 99 1", "ERR SET UNKNOWN");
     SAY("PIN 2 PWM 0 1000", "OK PIN");
-    SAY("SET 2 2550", "OK SET");
+    SET("SET 2 2550");
     CHECK((Pin[2].mode == 'p') && (Pin[2].value == 2550u) && (Pin[2].hz == 1000u));
     SAY("SET 2 10001", "ERR SET RANGE");
     SAY("PIN 8 OFF", "OK PIN");
@@ -153,14 +162,60 @@ static void test_analog(void)
     CHECK((n >= 10) && (n <= 11));
 }
 
+/* a port that catches changes, as the interrupt of the chip does */
+static struct { uint8_t pin; bool level; uint64_t ts; } Caught[1000];
+static size_t CaughtN, CaughtAt;
+static uint32_t Mv = IO_NO_VALUE;
+static bool edge(uint8_t *pin, bool *level, uint64_t *ts)
+{
+    if (CaughtAt == CaughtN) { return false; }
+    *pin = Caught[CaughtAt].pin; *level = Caught[CaughtAt].level; *ts = Caught[CaughtAt++].ts;
+    return true;
+}
+static void caught(bool level, uint64_t ts) { Caught[CaughtN].pin = 16u; Caught[CaughtN].level = level; Caught[CaughtN++].ts = ts; }
+static uint32_t mv_later(uint8_t p) { (void)p; return Mv; }
+
+static void test_caught_edges(void)
+{
+    io_port_t port = Test_Pins;
+    port.edge = edge;
+    port.mv   = mv_later;
+    CaughtN = CaughtAt = 0u;
+    start();
+    io_init(&Io, &port);
+    SAY("PIN 8 DO 0", "OK PIN");
+    SAY("PIN 16 DI NONE", "OK PIN");
+    CHECK(strcmp(run_us(50u), "IN 1000050 16 0") == 0);
+    caught(true, 1000060u); caught(false, 1000063u);             /* 3 us, long over: with its own times */
+    caught(true, 1000070u); caught(true, 1000071u);              /* one was missed: no second 1 */
+    Pin[8].value = 1u;
+    CHECK(strcmp(run_us(100u), "IN 1000060 16 1|IN 1000063 16 0|IN 1000070 16 1") == 0);
+    Pin[8].value = 0u;                                           /* nobody has caught this one */
+    CHECK(strcmp(run_us(5000u), "IN 1001100 16 0") == 0);
+    /* 100 kHz for 5 ms: a burst, then only what is allowed, and the right level at the end */
+    CaughtN = CaughtAt = 0u;
+    for (uint32_t i = 0u; i < 999u; i++) { caught((i % 2u) == 0u, Now + 5u * i); }
+    Pin[8].value = 1u;
+    const char *s = run_us(20000u);
+    int n = 0;
+    for (const char *p = s; *p != '\0'; p++) { n += (*p == 'I'); }
+    CHECK((n >= 200) && (n <= 215));
+    CHECK(s[strlen(s) - 1u] == '1');
+    /* an analog input that has nothing yet waits for it */
+    SAY("PIN 26 AI 10", "OK PIN");
+    CHECK(strcmp(run_us(3000u), "") == 0);
+    Mv = 1234u;
+    CHECK(strstr(run_us(50u), " 26 1234") != NULL);
+}
+
 static void test_pc_goes_away(void)
 {
     start();
     SAY("PIN 8 DO 1", "OK PIN");
     SAY("PIN 2 PWM 500 1000", "OK PIN");
     SAY("PIN 16 DI UP", "OK PIN");
-    SAY("SET 8 0", "OK SET");
-    SAY("SET 2 9000", "OK SET");
+    SET("SET 8 0");
+    SET("SET 2 9000");
     SAY("TIME", "TIME 1000000");
     (void)run_us(1900000u);
     CHECK((Pin[8].value == 0u) && (Pin[2].value == 9000u));
@@ -169,12 +224,12 @@ static void test_pc_goes_away(void)
     SAY("TIME", "TIME -");
     SAY("SET 8 0", "ERR SET STATE");
     SAY("PIN 8 DO 1", "OK PIN");
-    SAY("SET 8 0", "OK SET");
+    SET("SET 8 0");
     proto_disconnect(&P);
     CHECK(Pin[8].value == 1u);
     SAY("HELLO 2 x", "WELCOME 2 SIM 0");
     SAY("PIN 8 DO 0", "OK PIN");
-    SAY("SET 8 1", "OK SET");
+    SET("SET 8 1");
     SAY("HELLO 2 y", "WELCOME 2 SIM 0");
     CHECK(Pin[8].value == 0u);
     SAY("CLOSE", "ERR CLOSE STATE");                             /* the pins do not need the LIN channel */
@@ -192,7 +247,7 @@ static void test_two_programs(void)
     const char *s = proto_output(&q, &n); CHECK((n == strlen(reply) + 1u) && (memcmp(s, reply, n - 1u) == 0)); proto_sent(&q, n); } while (0)
     SAY("PIN 8 DO 0", "OK PIN");
     SAY("PIN 16 DI UP", "OK PIN");
-    SAY("SET 8 1", "OK SET");
+    SET("SET 8 1");
     OTHER("HELLO 2 b", "WELCOME 2 SIM 0");
     OTHER("PIN 8 DO 0", "ERR PIN BUSY");
     OTHER("PIN 9 OFF", "ERR PIN BUSY");
@@ -209,7 +264,7 @@ static void test_two_programs(void)
     CHECK(Pin[8].value == 0u);
     SAY("OPEN 19200 MON", "OK OPEN");
     OTHER("PIN 8 DO 0", "OK PIN");
-    OTHER("SET 8 1", "OK SET");
+    OTHER("SET 8 1", "OK SET 1000000");
     SAY("PIN 9 DO 0", "ERR PIN BUSY");
     SAY("CLOSE", "OK CLOSE");
     CHECK(Pin[8].value == 1u);
@@ -222,7 +277,7 @@ static void test_pc_does_not_read(void)
     SAY("PIN 16 DI UP", "OK PIN");
     SAY("PIN 26 AI 1", "OK PIN");
     Reads = false;
-    for (int i = 0; i < 20; i++) { P.last_line = Now; (void)run_us(100000u); }
+    for (int i = 0; i < 60; i++) { P.last_line = Now; (void)run_us(100000u); }
     CHECK(proto_ready(&P));                                      /* room for an answer is left */
     Pin[8].value = 1u;
     (void)run_us(5000u);
@@ -238,6 +293,7 @@ int main(void)
     test_pwm_slices();
     test_inputs();
     test_analog();
+    test_caught_edges();
     test_pc_goes_away();
     test_two_programs();
     test_pc_does_not_read();

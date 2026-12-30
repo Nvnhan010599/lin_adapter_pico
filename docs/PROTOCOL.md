@@ -5,7 +5,7 @@ One ASCII line per command, answer or event. The adapter does everything that mu
 ## Rules
 - At most 256 characters (128 before firmware 0.5), ended by `\n` (`\r\n` is accepted). Fields are separated by exactly one space. Keywords in capitals.
 - `<id>`: LIN ID without parity, two hex digits, `00`..`3F`. `<cs>`: `E` enhanced, `C` classic. `<data>`: 1 to 8 bytes in hex without spaces. `-`: nothing.
-- **Every command gets exactly one answer, in order**: `OK <command>` or `ERR <command> <code>`; `HELLO` gets `WELCOME`, `PING` gets `PONG`, `TIME` gets `TIME`. An unknown command gets `ERR ? SYNTAX`. An empty line is ignored: send one before `HELLO` to end the half line of a program that was here before.
+- **Every command gets exactly one answer, in order**: `OK <command>` or `ERR <command> <code>`; `SET` adds the time, `HELLO` gets `WELCOME`, `PING` gets `PONG`, `TIME` gets `TIME`. An unknown command gets `ERR ? SYNTAX`. An empty line is ignored: send one before `HELLO` to end the half line of a program that was here before.
 - Events may come between two answers. Ignore events with a keyword you do not know.
 - Serial port: 115200 8N1 (USB ignores it), DTR on. Opening the port with **1200 baud** starts the boot loader.
 
@@ -58,16 +58,16 @@ USB and Wi-Fi may be connected at the same time. The pins belong to the one that
 | `PIN <gp> PWM <safe> <hz>` | PWM output. Duty 0 to 10000 (0.01 %), 10 to 100000 Hz |
 | `PIN <gp> AI <ms>` | analog input, GP26 to GP28 or 30; one value every 1 to 60000 ms |
 | `PIN <gp> OFF` | open input |
-| `SET <gp> <value>` | level or duty of an output. `UNKNOWN`: not an output. `STATE`: no `PIN` since the outputs went to their safe value |
+| `SET <gp> <value>` | level or duty of an output. Answer `OK SET <now>`: when the pin was set (since firmware 0.6.2; only `OK SET` before). `UNKNOWN`: not an output. `STATE`: no `PIN` since the outputs went to their safe value |
 | `TIME` | `TIME <now>`, or `TIME -` when no pin is in use or the outputs went to their safe value |
 
-Event: `IN <now> <gp> <value>`; the value is the level, or millivolts (average of 16 samples).
+Event: `IN <now> <gp> <value>`; the value is the level, or millivolts. Since firmware 0.7 they are the mean of all the time since the last value (200 000 samples per second for all analog inputs together), so a PWM signal gives its mean without a filter; `<now>` is the end of that time. Before: 16 samples.
 
 - `<gp>` is decimal: 0 to 3, 7 to 22, 26 to 28, and 30 for the temperature sensor of the chip. LIN has 4 to 6. Everything else: `RANGE`.
-- `<now>`: microseconds since the adapter was switched on. It is not the `<ts>` of the LIN events; `OPEN` does not change it.
+- `<now>`: microseconds since the adapter was switched on. Compare the `<now>` of `SET` and `IN` to measure how fast an ECU answers: USB and Wi-Fi have no part in it. It is not the `<ts>` of the LIN events; `OPEN` does not change it.
 - **Safe value:** an output takes it with `PIN`, and again after `HELLO`, when the port is closed, and after 2 s without any line from the PC. Inputs are switched off then. After a reset, every pin is an open input until `PIN`.
 - `BUSY` also: two pins with the same (`gp` / 2) modulo 8 have the same PWM frequency; GP(n) and GP(n+16) cannot both be PWM.
-- An input reports at most once per millisecond, and always the level it has in the end. Shorter pulses can be missed.
+- An input reports every change with its own time, to a few microseconds (since firmware 0.7). A burst of 200 changes gets through, in the long run 2000 per second and pin; what is more is left out, but the level it has in the end always arrives. Before 0.7: one report per millisecond, shorter pulses could be missed.
 
 ## Over Wi-Fi (firmware 0.5)
 ### Setting it up: only over USB

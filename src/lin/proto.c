@@ -370,14 +370,18 @@ static int cmd_pin(proto_t *p, char **w, uint64_t now)
 static int cmd_set(proto_t *p, char **w, uint64_t now)
 {
     uint32_t pin, value;
-    (void)now;
     if (!read_dec(w[1], &pin) || !read_dec(w[2], &value)) {
         return SYNTAX;
     }
     if (p->io == NULL) {
         return LIN_ERR_UNKNOWN;
     }
-    return others_pins(p) ? (int)LIN_ERR_STATE : io_answer(io_set(p->io, pin, value));
+    int r = others_pins(p) ? (int)LIN_ERR_STATE : io_answer(io_set(p->io, pin, value));
+    if (r != (int)LIN_OK) {
+        return r;
+    }
+    proto_put(p, "OK SET %llu", (unsigned long long)now);        /* the clock of IN: the way to the PC does not matter */
+    return SILENT;
 }
 
 static int cmd_time(proto_t *p, char **w, uint64_t now)

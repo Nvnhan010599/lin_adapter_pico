@@ -1,7 +1,7 @@
 /* main.c - LIN adapter on a Raspberry Pi Pico 2 W
  *
  * Core 1: the wire. Nothing but this loop, no interrupts: it sees every byte a few microseconds after it came.
- * Core 0: USB, Wi-Fi, the line protocol, the pins for the PC (src/io) and the LED.
+ * Core 0: USB, Wi-Fi, the line protocol, the pins for the PC (src/io; interrupts, DMA of the ADC) and the LED.
  * They share one lin_t; a spin lock is held for the time of one call, a few microseconds. */
 #include "board.h"
 #include "io.h"
@@ -15,6 +15,7 @@
 
 #include "hardware/adc.h"
 #include "hardware/clocks.h"
+#include "hardware/dma.h"
 #include "hardware/gpio.h"
 #include "hardware/pwm.h"
 #include "hardware/uart.h"
@@ -25,6 +26,7 @@
 #include "pico/multicore.h"
 #include "pico/stdlib.h"
 #include "tusb.h"
+#include <string.h>
 
 static lin_t              Lin;
 static proto_t            Proto;
@@ -113,11 +115,176 @@ static void core1_main(void)
 #endif
 
 /* ------------------------------ the pins for the PC ------------------------------ */
+/* Changes of the inputs: an interrupt of core 0 notes the time, the main loop passes them on. Core 1 has no part in it. */
+#define EDGES       2048u
+#define STORM       100u                 /* changes of one pin in about 1 ms: then it is only looked at for a while */
+
+typedef struct { uint64_t ts; uint8_t pin; bool level; } edge_t;
+static edge_t            Edge[EDGES];
+static volatile uint32_t EdgeIn, EdgeOut;
+static struct { uint32_t ms; uint32_t n; volatile bool off; } Storm[NUM_BANK0_GPIOS];
+static volatile bool     Stormy;
+
+static void note_edge(uint8_t pin, bool level, uint64_t ts)
+{
+    uint32_t in = EdgeIn;
+    if (in - EdgeOut < EDGES) {          /* full: left out, the last level is reported all the same */
+        Edge[in % EDGES] = (edge_t){ ts, pin, level };
+        __compiler_memory_barrier();
+        EdgeIn = in + 1u;
+    }
+}
+
+static void on_edge(uint pin, uint32_t events)
+{
+    uint64_t ts = time_us_64();
+    uint32_t ms = (uint32_t)(ts >> 10);
+    if (Storm[pin].ms != ms) {
+        Storm[pin].ms = ms;
+        Storm[pin].n  = 0u;
+    }
+    if (++Storm[pin].n > STORM) {
+        gpio_set_irq_enabled(pin, GPIO_IRQ_EDGE_RISE | GPIO_IRQ_EDGE_FALL, false);
+        Storm[pin].off = true;
+        Stormy         = true;
+    }
+    if ((events & (GPIO_IRQ_EDGE_RISE | GPIO_IRQ_EDGE_FALL)) == (GPIO_IRQ_EDGE_RISE | GPIO_IRQ_EDGE_FALL)) {
+        bool now = gpio_get(pin);        /* a pulse shorter than the way to here */
+        note_edge((uint8_t)pin, !now, ts);
+        note_edge((uint8_t)pin, now, ts);
+    } else {
+        note_edge((uint8_t)pin, (events & GPIO_IRQ_EDGE_RISE) != 0u, ts);
+    }
+}
+
+static bool pin_edge(uint8_t *pin, bool *level, uint64_t *ts)
+{
+    uint32_t out = EdgeOut;
+    if (out == EdgeIn) {
+        if (Stormy) {
+            uint32_t ms = (uint32_t)(time_us_64() >> 10);
+            Stormy = false;
+            for (uint i = 0u; i < NUM_BANK0_GPIOS; i++) {
+                if (Storm[i].off && (ms - Storm[i].ms >= 10u)) {
+                    Storm[i].off = false;
+                    gpio_set_irq_enabled(i, GPIO_IRQ_EDGE_RISE | GPIO_IRQ_EDGE_FALL, true);
+                } else if (Storm[i].off) {
+                    Stormy = true;
+                } else {
+                    /* quiet */
+                }
+            }
+        }
+        return false;
+    }
+    __compiler_memory_barrier();
+    *pin   = Edge[out % EDGES].pin;
+    *level = Edge[out % EDGES].level;
+    *ts    = Edge[out % EDGES].ts;
+    __compiler_memory_barrier();
+    EdgeOut = out + 1u;
+    return true;
+}
+
+static void edges(uint8_t pin, bool on)
+{
+    if (pin < NUM_BANK0_GPIOS) {
+        Storm[pin].off = false;
+        gpio_set_irq_enabled(pin, GPIO_IRQ_EDGE_RISE | GPIO_IRQ_EDGE_FALL, on);
+    }
+}
+
+/* Analog: the converter never stops, a DMA channel fills a ring, the main loop adds up. So a value is the mean of all the time
+ * since the last one, and a PWM signal needs no filter. */
 #define ADC_MV      3300u                /* the reference is the 3.3 V of the board, about 1 % */
-#define ADC_SAMPLES 16u                  /* 2 us each */
+#define ADC_HZ      200000u              /* all inputs together */
+#define ADC_BITS    15u                  /* size of the ring in bytes: 82 ms */
+#define ADC_RING    ((1u << ADC_BITS) / 2u)
+#define ADC_LATE_US 60000u               /* not looked at for so long: begin again, the ring may have been round */
+
+static uint16_t AdcRing[ADC_RING] __attribute__((aligned(1u << ADC_BITS)));
+static struct {
+    int      dma;
+    uint32_t mask;                       /* inputs that take turns */
+    uint8_t  order[8], n, turn;
+    uint32_t pos;
+    uint64_t seen;
+    uint64_t sum[8];
+    uint32_t count[8];
+} Adc;
+
+static uint adc_of(uint8_t pin) { return (pin == IO_TEMP) ? ADC_TEMPERATURE_CHANNEL_NUM : (uint)(pin - ADC_BASE_PIN); }
+
+static void adc_begin(void)
+{
+    adc_run(false);
+    while ((adc_hw->cs & ADC_CS_READY_BITS) == 0u) { tight_loop_contents(); }
+    dma_channel_abort((uint)Adc.dma);
+    adc_fifo_drain();
+    Adc.n = Adc.turn = 0u;
+    Adc.pos  = 0u;
+    Adc.seen = time_us_64();
+    memset(Adc.sum, 0, sizeof(Adc.sum));
+    memset(Adc.count, 0, sizeof(Adc.count));
+    for (uint8_t i = 0u; i < 8u; i++) {
+        if ((Adc.mask & (1u << i)) != 0u) {
+            Adc.order[Adc.n++] = i;
+        }
+    }
+    if (Adc.n == 0u) {
+        return;
+    }
+    adc_select_input(Adc.order[0]);      /* the first one; then upwards and round */
+    adc_set_round_robin(Adc.mask);
+    adc_fifo_setup(true, true, 1u, false, false);
+    adc_set_clkdiv((float)(clock_get_hz(clk_adc) / ADC_HZ - 1u));
+    dma_channel_config c = dma_channel_get_default_config((uint)Adc.dma);
+    channel_config_set_transfer_data_size(&c, DMA_SIZE_16);
+    channel_config_set_read_increment(&c, false);
+    channel_config_set_write_increment(&c, true);
+    channel_config_set_ring(&c, true, ADC_BITS);
+    channel_config_set_dreq(&c, DREQ_ADC);
+    dma_channel_configure((uint)Adc.dma, &c, AdcRing, &adc_hw->fifo, dma_encode_endless_transfer_count(), true);
+    adc_run(true);
+}
+
+static void adc_use(uint8_t pin, bool on)
+{
+    if ((pin != IO_TEMP) && ((pin < ADC_BASE_PIN) || (pin > ADC_BASE_PIN + 2u))) {
+        return;
+    }
+    uint32_t bit = 1u << adc_of(pin);
+    if (((Adc.mask & bit) != 0u) != on) {
+        Adc.mask ^= bit;
+        adc_begin();
+    }
+}
+
+static void adc_poll(void)
+{
+    if (Adc.n == 0u) {
+        return;
+    }
+    uint64_t now = time_us_64();
+    if (now - Adc.seen > ADC_LATE_US) {
+        adc_begin();
+        return;
+    }
+    Adc.seen = now;
+    uint32_t to = ((uint32_t)dma_channel_hw_addr((uint)Adc.dma)->write_addr - (uint32_t)(uintptr_t)AdcRing) / 2u % ADC_RING;
+    while (Adc.pos != to) {
+        uint8_t i = Adc.order[Adc.turn];
+        Adc.sum[i] += AdcRing[Adc.pos] & 0xFFFu;
+        Adc.count[i]++;
+        Adc.turn = (uint8_t)((Adc.turn + 1u) % Adc.n);
+        Adc.pos  = (Adc.pos + 1u) % ADC_RING;
+    }
+}
 
 static void pin_off(uint8_t pin)
 {
+    adc_use(pin, false);
+    edges(pin, false);
     if (pin < NUM_BANK0_GPIOS) {
         gpio_deinit(pin);
         gpio_disable_pulls(pin);
@@ -127,12 +294,16 @@ static void pin_off(uint8_t pin)
 /* No pull-down on offer: the inputs of this chip (stepping A2) can hang at 2 V with it */
 static void pin_in(uint8_t pin, bool up)
 {
+    adc_use(pin, false);
     gpio_init(pin);                      /* an input */
     gpio_set_pulls(pin, up, false);
+    edges(pin, true);
 }
 
 static void pin_out(uint8_t pin, bool level)
 {
+    adc_use(pin, false);
+    edges(pin, false);
     gpio_init(pin);
     gpio_disable_pulls(pin);
     gpio_put(pin, level);
@@ -153,6 +324,8 @@ static void pin_pwm(uint8_t pin, uint32_t hz, uint32_t duty)
 {
     uint32_t div16, top;
     uint     slice = pwm_gpio_to_slice_num(pin);
+    adc_use(pin, false);
+    edges(pin, false);
     io_pwm_calc(clock_get_hz(clk_sys), hz, &div16, &top);
     pwm_set_clkdiv_int_frac4(slice, (uint8_t)(div16 / 16u), (uint8_t)(div16 % 16u));
     pwm_set_wrap(slice, (uint16_t)top);
@@ -164,25 +337,38 @@ static void pin_pwm(uint8_t pin, uint32_t hz, uint32_t duty)
 
 static void pin_analog(uint8_t pin)
 {
+    edges(pin, false);
     if (pin == IO_TEMP) {
         adc_set_temp_sensor_enabled(true);
     } else {
         adc_gpio_init(pin);
     }
+    adc_use(pin, true);
 }
 
 static uint32_t pin_mv(uint8_t pin)
 {
-    uint32_t sum = 0u;
-    adc_select_input((pin == IO_TEMP) ? ADC_TEMPERATURE_CHANNEL_NUM : (uint)(pin - ADC_BASE_PIN));
-    (void)adc_read();                    /* the first one after a change still has some of the other input */
-    for (uint32_t i = 0u; i < ADC_SAMPLES; i++) {
-        sum += adc_read();
+    adc_poll();
+    uint     i = adc_of(pin);
+    uint32_t n = Adc.count[i];
+    if (n == 0u) {
+        return IO_NO_VALUE;
     }
-    return (sum * ADC_MV + 4096u * ADC_SAMPLES / 2u) / (4096u * ADC_SAMPLES);
+    uint32_t mv = (uint32_t)((Adc.sum[i] * ADC_MV + 2048u * (uint64_t)n) / (4096u * (uint64_t)n));
+    Adc.sum[i]   = 0u;
+    Adc.count[i] = 0u;
+    return mv;
 }
 
-static const io_port_t Pins = { pin_off, pin_in, pin_out, pin_put, pin_get, pin_pwm, pin_duty, pin_analog, pin_mv };
+static void pins_init(void)
+{
+    adc_init();
+    Adc.dma = dma_claim_unused_channel(true);
+    gpio_set_irq_callback(on_edge);
+    irq_set_enabled(IO_IRQ_BANK0, true);
+}
+
+static const io_port_t Pins = { pin_off, pin_in, pin_out, pin_put, pin_get, pin_pwm, pin_duty, pin_analog, pin_mv, pin_edge };
 
 /* ------------------------------ the LED ------------------------------ */
 /* On a Pico W it hangs at the Wi-Fi chip. Over USB the adapter works without that chip, too */
@@ -228,7 +414,7 @@ int main(void)
     sim_init(&Lin);
 #endif
     proto_init(&Proto, &Lin, MODEL, FIRMWARE, lock, unlock);
-    adc_init();
+    pins_init();
     io_init(&Io, &Pins);
     proto_use_io(&Proto, &Io);
     /* The driver starts its chip only when the LED is set for the first time, and that takes a moment:
@@ -247,6 +433,7 @@ int main(void)
     for (;;) {
         tud_task();
         led_poll();
+        adc_poll();
         if (HasRadio) {
             wifi_poll();
         }

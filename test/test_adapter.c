@@ -16,7 +16,7 @@ typedef struct {
     lin_t       lin;
     proto_t     proto;
     wire_node_t node;
-    char        text[200000];            /* everything it said */
+    char        text[1000000];            /* everything it said */
     size_t      n, seen;
     bool        ping;                    /* the PC is alive */
     bool        reads;                   /* and takes its data */
@@ -679,7 +679,7 @@ static void test_slow_pc(void)
     say(&B, "RUN 1");
     run_ms(700u);
     A.reads = false;
-    run_ms(20000u);
+    run_ms(160000u);
     A.reads = true;
     run_ms(100u);
     CHECK(strstr(A.text, "LOST ") != NULL);

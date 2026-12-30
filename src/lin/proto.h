@@ -9,7 +9,7 @@
 
 #define PROTO_VERSION   "2"
 #define PROTO_LINE      256u             /* longest line, without its end */
-#define PROTO_OUT       8192u
+#define PROTO_OUT       65536u           /* 2 to 3 s of busy pins: a Wi-Fi may be silent for a moment */
 #define PROTO_WATCHDOG  2000000u         /* us without a line from the PC: the channel is closed, the outputs take their safe value */
 
 typedef struct proto {
