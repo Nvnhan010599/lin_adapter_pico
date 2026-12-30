@@ -88,6 +88,23 @@ Events: `OUT <now> <gp> <value>` for each step, `DONE <now> <n> <times>` when a 
 - `STATE`: no pins set up, `STEP` or `GO` without `JOB`, `GO` without steps. `UNKNOWN`: not an input, not an output. `RANGE`: number, time or value.
 - `HELLO`, 2 s of silence and another `PIN` for a pin that it uses end a job; so an ECU is never left with a sequence that nobody watches.
 
+### Handlers of scripts (firmware 0.9)
+
+CANStudio compiles the handlers of a script (its `scripting/picocode.py`) for the stack machine in `src/io/vm.h`. All numbers are doubles, on the line as
+the 16 hex digits of their bytes, low byte first; NaN is `None`. There is one program at a time.
+
+| Command | Meaning |
+|---|---|
+| `PROG OFF` | stop and forget it. The outputs stay as they are |
+| `PROG CODE <offset> <hex>` | bytes of the program, 16384 at most |
+| `PROG VAR <n> <double>` | start value of global 1 to 127. Global 0: seconds that the clock of the Pico is ahead of the time that `now()` shall give; it can be set again while the program runs |
+| `PROG HOOK <gp> <entry>` | call this address when the input changes, 64 at most. The argument is the level, or mV |
+| `PROG GO <length> <globals>` | run |
+
+Events: `VAR <now> <n> <double>` a global has another value, once per ms at most, the last value always arrives. `SAY <now> <n> <double>...` message `n` of the program.
+`FAIL <now> <n> <double>` a handler has been stopped at mark `n`, the number says why (`vm_error_t`). Changes of outputs come as `OUT`.
+A handler has 20000 instructions. Setting up a pin, `HELLO`, 2 s of silence and the end of the connection stop the program. `STATE`: no pins set up, or a program is running.
+
 ## Over Wi-Fi (firmware 0.5)
 ### Setting it up: only over USB
 | Command | Answer | |
