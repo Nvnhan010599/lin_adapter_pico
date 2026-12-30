@@ -18,6 +18,8 @@
 #include "hardware/dma.h"
 #include "hardware/gpio.h"
 #include "hardware/pwm.h"
+#include "hardware/sync.h"
+#include "hardware/timer.h"
 #include "hardware/uart.h"
 #include "pico/bootrom.h"
 #include "pico/critical_section.h"
@@ -127,6 +129,7 @@ static volatile bool     Stormy;
 
 static void note_edge(uint8_t pin, bool level, uint64_t ts)
 {
+    io_edge(&Io, pin, level, ts);        /* first of all the rules: they answer at once */
     uint32_t in = EdgeIn;
     if (in - EdgeOut < EDGES) {          /* full: left out, the last level is reported all the same */
         Edge[in % EDGES] = (edge_t){ ts, pin, level };
@@ -360,15 +363,49 @@ static uint32_t pin_mv(uint8_t pin)
     return mv;
 }
 
+/* The jobs: an alarm of the timer for the next step */
+static int      Alarm;
+static uint32_t Guarded;
+
+static uint64_t pin_clock(void) { return time_us_64(); }
+
+static void pin_guard(bool on)
+{
+    if (on) {
+        Guarded = save_and_disable_interrupts();
+    } else {
+        restore_interrupts(Guarded);
+    }
+}
+
+static void on_alarm(uint num)
+{
+    (void)num;
+    io_run(&Io, time_us_64());
+}
+
+static void pin_wake(uint64_t at)
+{
+    if (at == IO_NEVER) {
+        hardware_alarm_cancel((uint)Alarm);
+    } else if (hardware_alarm_set_target((uint)Alarm, from_us_since_boot(at))) {
+        hardware_alarm_force_irq((uint)Alarm);       /* the time has just passed */
+    } else {
+        /* it comes by itself */
+    }
+}
+
 static void pins_init(void)
 {
+    Alarm = hardware_alarm_claim_unused(true);
+    hardware_alarm_set_callback((uint)Alarm, on_alarm);
     adc_init();
     Adc.dma = dma_claim_unused_channel(true);
     gpio_set_irq_callback(on_edge);
     irq_set_enabled(IO_IRQ_BANK0, true);
 }
 
-static const io_port_t Pins = { pin_off, pin_in, pin_out, pin_put, pin_get, pin_pwm, pin_duty, pin_analog, pin_mv, pin_edge };
+static const io_port_t Pins = { pin_off, pin_in, pin_out, pin_put, pin_get, pin_pwm, pin_duty, pin_analog, pin_mv, pin_edge, pin_clock, pin_wake, pin_guard };
 
 /* ------------------------------ the LED ------------------------------ */
 /* On a Pico W it hangs at the Wi-Fi chip. Over USB the adapter works without that chip, too */

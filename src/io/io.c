@@ -33,6 +33,31 @@ void io_pwm_calc(uint32_t clock, uint32_t hz, uint32_t *div16, uint32_t *top)
     *top   = (uint32_t)((n > 65535u) ? 65534u : n - 1u);             /* 65534: a level of 65535 is 100 % */
 }
 
+static void guard(const io_t *io, bool on)
+{
+    if (io->port->guard != NULL) {
+        io->port->guard(on);
+    }
+}
+
+/* the pin gets another use */
+static void jobs_without(io_t *io, uint32_t pin)
+{
+    guard(io, true);
+    for (uint32_t i = 0u; i < IO_JOBS; i++) {
+        io_job_t *j = &io->job[i];
+        bool uses = (j->trigger != JOB_START) && (j->pin == pin);
+        for (uint32_t k = 0u; k < j->n; k++) {
+            uses = uses || (j->step[k].pin == pin);
+        }
+        if (uses) {
+            j->state = JOB_OFF;
+            j->n     = 0u;
+        }
+    }
+    guard(io, false);
+}
+
 io_ret_t io_setup(io_t *io, uint32_t pin, io_mode_t mode, uint32_t safe, uint32_t arg, uint64_t now)
 {
     bool ok = usable(pin);
@@ -54,9 +79,14 @@ io_ret_t io_setup(io_t *io, uint32_t pin, io_mode_t mode, uint32_t safe, uint32_
     if ((mode == IO_OFF) && (p->mode == IO_OFF)) {
         return IO_OK;
     }
-    *p = (io_pin_t){ .mode = (uint8_t)mode, .safe = safe, .value = safe, .arg = arg, .at = now, .credit = IO_BURST, .credit_at = now };
+    jobs_without(io, pin);
+    *p = (io_pin_t){ .mode = (uint8_t)mode, .safe = safe, .value = safe, .said = safe, .arg = arg, .at = now, .credit = IO_BURST, .credit_at = now };
     switch (mode) {
-    case IO_DI:  io->port->in(n, arg != 0u); p->at = 0u;            break;
+    case IO_DI:
+        io->port->in(n, arg != 0u);
+        p->at    = 0u;
+        p->level = io->port->get(n);
+        break;
     case IO_DO:  io->port->out(n, safe != 0u);                      break;
     case IO_PWM: io->port->pwm(n, arg, safe);                       break;
     case IO_AI:  io->port->analog(n); p->arg = arg * 1000u;         break;
@@ -90,27 +120,11 @@ io_ret_t io_set(io_t *io, uint32_t pin, uint32_t value)
     if (value > ((io->pin[pin].mode == IO_DO) ? 1u : IO_DUTY_MAX)) {
         return IO_ERR_RANGE;
     }
+    guard(io, true);                     /* a job may use the same pin, or the other half of its timer */
     put(io, pin, value);
+    io->pin[pin].said = value;
+    guard(io, false);
     return IO_OK;
-}
-
-void io_safe(io_t *io)
-{
-    if (!io->on) {
-        return;
-    }
-    io->on = false;
-    for (uint32_t i = 0u; i < IO_PINS; i++) {
-        uint8_t mode = io->pin[i].mode;
-        if ((mode == IO_DO) || (mode == IO_PWM)) {
-            put(io, i, io->pin[i].safe);
-        } else if (mode != IO_OFF) {
-            io->pin[i].mode = IO_OFF;    /* the next program has not asked for it */
-            io->port->off((uint8_t)i);
-        } else {
-            /* not in use */
-        }
-    }
 }
 
 /* a fast signal must not fill the way to the PC */
@@ -128,6 +142,228 @@ static bool credit(io_pin_t *p, uint64_t ts)
     return true;
 }
 
+/* ------------------------------ jobs ------------------------------ */
+/* All from here to io_run is short and is called by interrupts that do not interrupt each other, or guarded */
+static void note(io_t *io, io_what_t what, uint8_t pin, uint32_t value, uint64_t ts)
+{
+    uint32_t in = io->log_in;
+    if (in - io->log_out < IO_LOG) {     /* full: the last value is reported all the same, see io_event */
+        io->log[in % IO_LOG].ts    = ts;
+        io->log[in % IO_LOG].value = value;
+        io->log[in % IO_LOG].pin   = pin;
+        io->log[in % IO_LOG].what  = (uint8_t)what;
+        __asm__ volatile("" ::: "memory");
+        io->log_in = in + 1u;
+    }
+}
+
+static uint64_t clock_now(const io_t *io, uint64_t now) { return (io->port->clock != NULL) ? io->port->clock() : now; }
+
+static void job_end(io_t *io, uint32_t n, uint64_t now)
+{
+    io_job_t *j = &io->job[n];
+    j->done++;
+    j->next = 0u;
+    if ((j->times != 0u) && (j->done >= j->times)) {
+        j->state = JOB_OFF;
+        note(io, IO_DONE, (uint8_t)n, j->done, now);
+    } else if (j->trigger != JOB_START) {
+        j->state = JOB_READY;
+    } else {
+        j->t0 += j->period;
+        if (j->t0 + j->period < now) {
+            j->t0 = now;                 /* far behind: no hurry to catch up */
+        }
+    }
+}
+
+void io_run(io_t *io, uint64_t now)
+{
+    uint64_t next = IO_NEVER;
+    for (uint32_t n = 0u; n < IO_JOBS; n++) {
+        io_job_t *j = &io->job[n];
+        for (uint32_t k = 0u; (k <= 2u * IO_STEPS) && (j->state == JOB_RUNS); k++) {
+            const io_step_t *s = &j->step[j->next];
+            now = clock_now(io, now);
+            if (now < j->t0 + s->after) {
+                break;
+            }
+            put(io, s->pin, s->value);
+            note(io, IO_OUT, s->pin, s->value, clock_now(io, now));
+            if (++j->next == j->n) {
+                job_end(io, n, now);
+            }
+        }
+        if ((j->state == JOB_RUNS) && (j->t0 + j->step[j->next].after < next)) {
+            next = j->t0 + j->step[j->next].after;
+        }
+    }
+    if (io->port->wake != NULL) {
+        io->port->wake(next);
+    }
+}
+
+void io_edge(io_t *io, uint8_t pin, bool level, uint64_t ts)
+{
+    bool any = false;
+    for (uint32_t n = 0u; n < IO_JOBS; n++) {
+        io_job_t *j = &io->job[n];       /* one that still runs does not begin again */
+        if ((j->state == JOB_READY) && (j->pin == pin) && (j->trigger == (level ? JOB_RISE : JOB_FALL))) {
+            j->t0    = ts;
+            j->next  = 0u;
+            j->state = JOB_RUNS;
+            any      = true;
+        }
+    }
+    if (any) {
+        io_run(io, ts);
+    }
+}
+
+io_ret_t io_job_off(io_t *io, uint32_t n)
+{
+    if (n >= IO_JOBS) {
+        return IO_ERR_RANGE;
+    }
+    guard(io, true);
+    io->job[n].state = JOB_OFF;
+    io->job[n].n     = 0u;
+    guard(io, false);
+    return IO_OK;
+}
+
+io_ret_t io_job(io_t *io, uint32_t n, job_trigger_t trigger, uint32_t pin, uint32_t times, uint32_t period)
+{
+    if (!io->on) {
+        return IO_ERR_STATE;
+    }
+    if ((n >= IO_JOBS) || (period > IO_US_MAX) || ((trigger == JOB_START) && (times != 1u) && (period < IO_PERIOD_MIN))) {
+        return IO_ERR_RANGE;
+    }
+    if ((trigger != JOB_START) && ((pin >= IO_PINS) || (io->pin[pin].mode != IO_DI))) {
+        return IO_ERR_UNKNOWN;
+    }
+    (void)io_job_off(io, n);
+    io_job_t *j = &io->job[n];
+    j->trigger = (uint8_t)trigger;
+    j->pin     = (uint8_t)pin;
+    j->times   = times;
+    j->period  = period;
+    j->done    = 0u;
+    j->next    = 0u;
+    j->state   = JOB_SETUP;
+    return IO_OK;
+}
+
+io_ret_t io_step(io_t *io, uint32_t n, uint32_t after, uint32_t pin, uint32_t value)
+{
+    if (n >= IO_JOBS) {
+        return IO_ERR_RANGE;
+    }
+    io_job_t *j = &io->job[n];
+    if (!io->on || (j->state != JOB_SETUP)) {
+        return IO_ERR_STATE;
+    }
+    if ((pin >= IO_PINS) || ((io->pin[pin].mode != IO_DO) && (io->pin[pin].mode != IO_PWM))) {
+        return IO_ERR_UNKNOWN;
+    }
+    if ((value > ((io->pin[pin].mode == IO_DO) ? 1u : IO_DUTY_MAX)) || (after > IO_US_MAX) || (j->n == IO_STEPS)
+        || ((j->n > 0u) && (after < j->step[j->n - 1u].after))
+        || ((j->trigger == JOB_START) && (j->times != 1u) && (after >= j->period))) {
+        return IO_ERR_RANGE;
+    }
+    j->step[j->n++] = (io_step_t){ after, value, (uint8_t)pin };
+    return IO_OK;
+}
+
+io_ret_t io_go(io_t *io, uint32_t n, uint64_t now)
+{
+    if (n >= IO_JOBS) {
+        return IO_ERR_RANGE;
+    }
+    io_job_t *j = &io->job[n];
+    if (!io->on || (j->state != JOB_SETUP) || (j->n == 0u)) {
+        return IO_ERR_STATE;
+    }
+    guard(io, true);
+    if (j->trigger == JOB_START) {
+        j->t0    = clock_now(io, now);
+        j->state = JOB_RUNS;
+        io_run(io, now);
+    } else {
+        j->state = JOB_READY;
+    }
+    guard(io, false);
+    return IO_OK;
+}
+
+static void jobs_off(io_t *io)
+{
+    guard(io, true);
+    for (uint32_t i = 0u; i < IO_JOBS; i++) {
+        io->job[i].state = JOB_OFF;
+        io->job[i].n     = 0u;
+    }
+    io->log_out = io->log_in;
+    guard(io, false);
+}
+
+/* a port without interrupts: the inputs are looked at here */
+static void jobs_poll(io_t *io, uint64_t now)
+{
+    for (uint8_t i = 0u; i < IO_PINS; i++) {
+        io_pin_t *p = &io->pin[i];
+        if (p->mode == IO_DI) {
+            bool level = io->port->get(i);
+            if (level != p->level) {
+                p->level = level;
+                io_edge(io, i, level, now);
+            }
+        }
+    }
+    io_run(io, now);
+}
+
+static bool log_event(io_t *io, io_event_t *e)
+{
+    while (io->log_out != io->log_in) {
+        uint32_t at = io->log_out % IO_LOG;
+        *e = (io_event_t){ io->log[at].ts, io->log[at].pin, io->log[at].value, io->log[at].what };
+        __asm__ volatile("" ::: "memory");
+        io->log_out++;
+        if (e->what == (uint8_t)IO_DONE) {
+            return true;
+        }
+        io_pin_t *p = &io->pin[e->pin];
+        if (credit(p, e->ts)) {
+            p->said = e->value;
+            p->at   = e->ts;
+            return true;
+        }
+    }
+    return false;
+}
+
+void io_safe(io_t *io)
+{
+    if (!io->on) {
+        return;
+    }
+    io->on = false;
+    jobs_off(io);
+    for (uint32_t i = 0u; i < IO_PINS; i++) {
+        uint8_t mode = io->pin[i].mode;
+        if ((mode == IO_DO) || (mode == IO_PWM)) {
+            put(io, i, io->pin[i].safe);
+        } else if (mode != IO_OFF) {
+            io->pin[i].mode = IO_OFF;    /* the next program has not asked for it */
+            io->port->off((uint8_t)i);
+        } else {
+            /* not in use */
+        }
+    }
+}
+
 /* A change that was left out is no harm: the level at the end is looked at below */
 static bool edge_event(io_t *io, io_event_t *e)
 {
@@ -141,7 +377,7 @@ static bool edge_event(io_t *io, io_event_t *e)
         }
         p->value = level;
         p->at    = ts;
-        *e = (io_event_t){ ts, i, level };
+        *e = (io_event_t){ ts, i, level, IO_IN };
         return true;
     }
     return false;
@@ -151,6 +387,12 @@ bool io_event(io_t *io, io_event_t *e, uint64_t now)
 {
     if (!io->on) {
         return false;
+    }
+    if (io->port->guard == NULL) {
+        jobs_poll(io, now);
+    }
+    if (log_event(io, e)) {
+        return true;
     }
     if (edge_event(io, e)) {
         return true;
@@ -173,11 +415,17 @@ bool io_event(io_t *io, io_event_t *e, uint64_t now)
             }
             p->value = mv;
             p->at    = (now >= p->at + p->arg) ? (now + p->arg) : (p->at + p->arg);      /* no backlog */
+        } else if (((p->mode == IO_DO) || (p->mode == IO_PWM)) && (p->value != p->said) && (now >= p->at + IO_GAP_US)) {
+            uint32_t v = p->value;       /* some of its changes were left out: this is the last one */
+            p->said = v;
+            p->at   = now;
+            *e = (io_event_t){ now, i, v, IO_OUT };
+            return true;
         } else {
             continue;
         }
         p->told = true;
-        *e = (io_event_t){ now, i, p->value };
+        *e = (io_event_t){ now, i, p->value, IO_IN };
         return true;
     }
     return false;

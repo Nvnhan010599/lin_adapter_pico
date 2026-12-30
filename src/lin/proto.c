@@ -384,6 +384,56 @@ static int cmd_set(proto_t *p, char **w, uint64_t now)
     return SILENT;
 }
 
+/* JOB <n> OFF | JOB <n> START <times> <period us> | JOB <n> RISE|FALL <gp> <times> */
+static int cmd_job(proto_t *p, char **w, uint64_t now)
+{
+    uint32_t n, a = 0u, b = 0u;
+    (void)now;
+    if (!read_dec(w[1], &n) || (n == 0u)) {
+        return SYNTAX;
+    }
+    bool off = strcmp(w[2], "OFF") == 0;
+    bool start = strcmp(w[2], "START") == 0, rise = strcmp(w[2], "RISE") == 0, fall = strcmp(w[2], "FALL") == 0;
+    if (off ? (w[3] != NULL) : (!(start || rise || fall) || (w[3] == NULL) || (w[4] == NULL) || !read_dec(w[3], &a) || !read_dec(w[4], &b))) {
+        return SYNTAX;
+    }
+    if (p->io == NULL) {
+        return LIN_ERR_UNKNOWN;
+    }
+    if (others_pins(p)) {
+        return LIN_ERR_STATE;
+    }
+    if (off) {
+        return io_answer(io_job_off(p->io, n - 1u));
+    }
+    return io_answer(start ? io_job(p->io, n - 1u, JOB_START, 0u, a, b) : io_job(p->io, n - 1u, rise ? JOB_RISE : JOB_FALL, a, b, 0u));
+}
+
+static int cmd_step(proto_t *p, char **w, uint64_t now)
+{
+    uint32_t n, us, pin, value;
+    (void)now;
+    if (!read_dec(w[1], &n) || (n == 0u) || !read_dec(w[2], &us) || !read_dec(w[3], &pin) || !read_dec(w[4], &value)) {
+        return SYNTAX;
+    }
+    if (p->io == NULL) {
+        return LIN_ERR_UNKNOWN;
+    }
+    return others_pins(p) ? (int)LIN_ERR_STATE : io_answer(io_step(p->io, n - 1u, us, pin, value));
+}
+
+static int cmd_go(proto_t *p, char **w, uint64_t now)
+{
+    uint32_t n;
+    if (!read_dec(w[1], &n) || (n == 0u)) {
+        return SYNTAX;
+    }
+    if (p->io == NULL) {
+        return LIN_ERR_UNKNOWN;
+    }
+    return others_pins(p) ? (int)LIN_ERR_STATE : io_answer(io_go(p->io, n - 1u, now));
+}
+
 static int cmd_time(proto_t *p, char **w, uint64_t now)
 {
     (void)w;
@@ -418,6 +468,7 @@ static const struct {
     { "RUN",   2u, 0u, false, cmd_run },   { "ONCE",  2u, 0u, false, cmd_once },  { "SLEEP", 1u, 0u, false, cmd_sleep },
     { "WAKE",  1u, 0u, false, cmd_wake },
     { "PIN",   3u, 2u, true,  cmd_pin },   { "SET",   3u, 0u, true,  cmd_set },   { "TIME",  1u, 0u, true,  cmd_time },
+    { "JOB",   3u, 2u, true,  cmd_job },   { "STEP",  5u, 0u, true,  cmd_step },  { "GO",    2u, 0u, true,  cmd_go },
 };
 
 static void execute(proto_t *p, uint64_t now)
@@ -528,7 +579,9 @@ void proto_poll(proto_t *p, uint64_t now)
     }
     io_event_t e;                        /* what does not fit now is not lost: the pin is looked at again */
     while ((p->io != NULL) && (p->io->owner == p) && (PROTO_OUT - p->count >= 2u * REPLY_ROOM) && io_event(p->io, &e, now)) {
-        proto_put(p, "IN %llu %u %lu", (unsigned long long)e.ts, (unsigned)e.pin, (unsigned long)e.value);
+        static const char *const what[] = { "IN", "OUT", "DONE" };
+        proto_put(p, "%s %llu %u %lu", what[e.what], (unsigned long long)e.ts, (unsigned)e.pin + ((e.what == (uint8_t)IO_DONE) ? 1u : 0u),
+                  (unsigned long)e.value);
     }
 }
 

@@ -61,6 +61,8 @@ USB and Wi-Fi may be connected at the same time. The pins belong to the one that
 | `SET <gp> <value>` | level or duty of an output. Answer `OK SET <now>`: when the pin was set (since firmware 0.6.2; only `OK SET` before). `UNKNOWN`: not an output. `STATE`: no `PIN` since the outputs went to their safe value |
 | `TIME` | `TIME <now>`, or `TIME -` when no pin is in use or the outputs went to their safe value |
 
+Event: `OUT <now> <gp> <value>` (since 0.8): a job, see below, has set an output.
+
 Event: `IN <now> <gp> <value>`; the value is the level, or millivolts. Since firmware 0.7 they are the mean of all the time since the last value (200 000 samples per second for all analog inputs together), so a PWM signal gives its mean without a filter; `<now>` is the end of that time. Before: 16 samples.
 
 - `<gp>` is decimal: 0 to 3, 7 to 22, 26 to 28, and 30 for the temperature sensor of the chip. LIN has 4 to 6. Everything else: `RANGE`.
@@ -68,6 +70,23 @@ Event: `IN <now> <gp> <value>`; the value is the level, or millivolts. Since fir
 - **Safe value:** an output takes it with `PIN`, and again after `HELLO`, when the port is closed, and after 2 s without any line from the PC. Inputs are switched off then. After a reset, every pin is an open input until `PIN`.
 - `BUSY` also: two pins with the same (`gp` / 2) modulo 8 have the same PWM frequency; GP(n) and GP(n+16) cannot both be PWM.
 - An input reports every change with its own time, to a few microseconds (since firmware 0.7). A burst of 200 changes gets through, in the long run 2000 per second and pin; what is more is left out, but the level it has in the end always arrives. Before 0.7: one report per millisecond, shorter pulses could be missed.
+
+## Jobs: what the Pico does by itself (since firmware 0.8)
+A rule ("when GP16 goes up, set GP9 500 us later") or a sequence with exact times. The PC loads it before; then neither USB nor Wi-Fi nor the PC has a part in it. 16 jobs with 64 steps each.
+
+| Command | |
+|---|---|
+| `JOB <n> START <times> <period>` | job 1 to 16 begins with `GO`. `<times>`: how often, 0 = until it is switched off; then every `<period>` us, 100 at least (0 if it runs once) |
+| `JOB <n> RISE\|FALL <gp> <times>` | begins when this input changes; `<times>` 0 = every time. While it runs, another change does not start it again |
+| `STEP <n> <us> <gp> <value>` | `<us>` after the trigger set this output (as `SET`). In the order of time; within the period |
+| `GO <n>` | the job is complete: begin, or wait for the input |
+| `JOB <n> OFF` | forget it. The outputs stay as they are |
+
+Events: `OUT <now> <gp> <value>` for each step, `DONE <now> <n> <times>` when a job has run as often as it should. More than 2000 `OUT` per second and pin are left out, but the last value always arrives.
+
+- Times count from the moment of the trigger as the clock of the Pico has it, not from the end of the step before: nothing adds up. A step comes a few microseconds after its time.
+- `STATE`: no pins set up, `STEP` or `GO` without `JOB`, `GO` without steps. `UNKNOWN`: not an input, not an output. `RANGE`: number, time or value.
+- `HELLO`, 2 s of silence and another `PIN` for a pin that it uses end a job; so an ECU is never left with a sequence that nobody watches.
 
 ## Over Wi-Fi (firmware 0.5)
 ### Setting it up: only over USB

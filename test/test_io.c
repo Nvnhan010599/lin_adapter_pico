@@ -208,6 +208,93 @@ static void test_caught_edges(void)
     CHECK(strstr(run_us(50u), " 26 1234") != NULL);
 }
 
+static void test_jobs(void)
+{
+    start();
+    SAY("PIN 8 DO 0", "OK PIN");         /* wired to 16 */
+    SAY("PIN 9 DO 0", "OK PIN");
+    SAY("PIN 16 DI UP", "OK PIN");
+    (void)run_us(100u);
+    /* a pulse of 2 ms that begins 1 ms later */
+    SAY("JOB 1 START 1 0", "OK JOB");
+    SAY("GO 1", "ERR GO STATE");                                 /* no steps */
+    SAY("STEP 1 1000 9 1", "OK STEP");
+    SAY("STEP 1 3000 9 0", "OK STEP");
+    SAY("STEP 1 2000 9 0", "ERR STEP RANGE");                    /* backwards */
+    SAY("STEP 1 4000 9 2", "ERR STEP RANGE");
+    SAY("STEP 1 4000 16 1", "ERR STEP UNKNOWN");                 /* an input */
+    SAY("STEP 2 0 9 1", "ERR STEP STATE");
+    SAY("GO 1", "OK GO");
+    SAY("STEP 1 4000 9 1", "ERR STEP STATE");
+    CHECK(strcmp(run_us(5000u), "OUT 1001100 9 1|OUT 1003100 9 0|DONE 1003100 1 1") == 0);
+    SAY("GO 1", "ERR GO STATE");                                 /* it is over */
+    /* an answer: 500 us after 16 goes up, twice */
+    SAY("JOB 2 RISE 16 2", "OK JOB");
+    SAY("STEP 2 500 9 1", "OK STEP");
+    SAY("STEP 2 700 9 0", "OK STEP");
+    SAY("GO 2", "OK GO");
+    CHECK(strcmp(run_us(2000u), "") == 0);
+    uint64_t t = Now;
+    char want[200];
+    for (int i = 0; i < 3; i++) {
+        t = Now + 50u;
+        SET("SET 8 1");
+        const char *s = run_us(1500u);
+        (void)snprintf(want, sizeof(want), "OUT %llu 9 1", (unsigned long long)(t + 500u));
+        CHECK((strstr(s, want) != NULL) == (i < 2));
+        (void)snprintf(want, sizeof(want), "DONE %llu 2 2", (unsigned long long)(t + 700u));
+        CHECK((strstr(s, want) != NULL) == (i == 1));
+        SET("SET 8 0");
+        CHECK(strstr(run_us(1500u), "OUT") == NULL);             /* falling: not its business */
+    }
+    /* for ever, until it is switched off; a pin with another use ends it as well */
+    SAY("JOB 3 START 0 50", "ERR JOB RANGE");
+    SAY("JOB 3 START 0 1000", "OK JOB");
+    SAY("STEP 3 0 9 1", "OK STEP");
+    SAY("STEP 3 1000 9 0", "ERR STEP RANGE");                    /* not within the period */
+    SAY("STEP 3 250 9 0", "OK STEP");
+    SAY("GO 3", "OK GO");
+    int n = 0;
+    for (const char *p = run_us(10000u); (p = strstr(p, " 9 1")) != NULL; p++) { n++; }
+    CHECK((n >= 9) && (n <= 11));
+    SAY("JOB 3 OFF", "OK JOB");
+    (void)run_us(100u);
+    CHECK(strcmp(run_us(5000u), "") == 0);
+    SAY("JOB 3 START 0 1000", "OK JOB");
+    SAY("STEP 3 0 9 1", "OK STEP");
+    (void)say("GO 3");
+    SAY("PIN 9 DO 0", "OK PIN");
+    (void)run_us(100u);
+    CHECK((strstr(run_us(5000u), " 9 1") == NULL) && (Pin[9].value == 0u));
+    /* the PC is gone: nothing goes on */
+    SAY("JOB 4 START 0 1000", "OK JOB");
+    SAY("STEP 4 0 9 1", "OK STEP");
+    SAY("STEP 4 500 9 0", "OK STEP");
+    (void)say("GO 4");
+    (void)run_us(2100000u);
+    CHECK(Pin[9].value == 0u);
+    SAY("JOB 1 START 1 0", "ERR JOB STATE");
+    SAY("JOB 17 OFF", "ERR JOB RANGE");
+    SAY("JOB 1 WHAT 1 0", "ERR JOB SYNTAX");
+    SAY("JOB 0 OFF", "ERR JOB SYNTAX");
+    /* fast: not everything is told, but the end is right */
+    start();
+    SAY("PIN 9 DO 0", "OK PIN");
+    SAY("JOB 1 START 5001 100", "OK JOB");
+    SAY("STEP 1 0 9 0", "OK STEP");
+    SAY("STEP 1 50 9 1", "OK STEP");
+    (void)say("GO 1");
+    const char *s = NULL;
+    n = 0;
+    for (int i = 0; i < 30; i++) {
+        P.last_line = Now;
+        s = run_us(20000u);
+        for (const char *p = s; (p = strstr(p, "OUT")) != NULL; p++) { n++; }
+    }
+    CHECK((n >= 1000) && (n < 1900));
+    CHECK((Pin[9].value == 1u) && (Io.pin[9].said == 1u));
+}
+
 static void test_pc_goes_away(void)
 {
     start();
@@ -294,6 +381,7 @@ int main(void)
     test_inputs();
     test_analog();
     test_caught_edges();
+    test_jobs();
     test_pc_goes_away();
     test_two_programs();
     test_pc_does_not_read();
