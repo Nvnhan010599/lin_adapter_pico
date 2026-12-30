@@ -68,6 +68,19 @@ bool lin_event(lin_t *l, lin_event_t *ev, uint32_t *lost)
     return true;
 }
 
+bool lin_heard(lin_t *l, lin_heard_t *h)
+{
+    if (l->heard_in == l->heard_out) {
+        return false;
+    }
+    if (l->heard_in - l->heard_out > LIN_HEARD) {
+        l->heard_out = l->heard_in - LIN_HEARD;
+    }
+    *h = l->heard[l->heard_out % LIN_HEARD];
+    l->heard_out++;
+    return true;
+}
+
 static void end_frame(lin_t *l, bool ok)
 {
     if (l->once_frame && !ok && l->frame[l->id].pub) {
@@ -131,6 +144,12 @@ static void complete(lin_t *l, uint64_t now)
         len = l->n;                      /* nobody knows which byte is the checksum: show them all */
     }
     bool sleep = (res == LIN_RES_OK) && (l->id == ID_MASTER_REQ) && (len == 8u) && (l->rx[0] == 0u);
+    if (res == LIN_RES_OK) {
+        lin_heard_t *h = &l->heard[l->heard_in % LIN_HEARD];
+        *h = (lin_heard_t){ .at = now, .id = l->id, .len = len, .own = l->sending };
+        memcpy(h->data, l->rx, len);     /* a checksum fits after 8 bytes at most */
+        l->heard_in++;
+    }
     report(l, res, l->id, cs, len);
     if (sleep) {
         l->asleep = true;

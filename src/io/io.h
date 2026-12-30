@@ -62,7 +62,7 @@ typedef struct {
     io_step_t step[IO_STEPS];
 } io_job_t;
 /* DONE: pin is the number of the job, value how often it ran. The others are of vm.c, VAR: a global has another value */
-typedef enum { IO_IN, IO_OUT, IO_DONE, IO_VAR, IO_SAY, IO_FAIL } io_what_t;
+typedef enum { IO_IN, IO_OUT, IO_DONE, IO_VAR, IO_SAY, IO_FAIL, IO_PUB } io_what_t;
 
 typedef struct {
     uint8_t  mode;
@@ -87,6 +87,10 @@ typedef struct io_s {
     struct { uint64_t ts; uint32_t value; uint8_t pin; uint8_t what; } log[IO_LOG];
     volatile uint32_t log_in, log_out;
     vm_t             vm;                 /* the handlers of scripts */
+    /* the LIN channel for those handlers; set by proto.c, NULL: none. publish: 0 no, 1 yes, 2 yes and it is other data */
+    bool           (*heard)(void *ctx, vm_frame_t *f);
+    int            (*publish)(void *ctx, uint8_t id, const uint8_t *data, uint8_t len);
+    void            *bus;
     uint64_t         soft_now;           /* the time, for a port without clock */
 } io_t;
 

@@ -39,6 +39,18 @@ static critical_section_t Lock;
 static void lock(void)   { critical_section_enter_blocking(&Lock); }
 static void unlock(void) { critical_section_exit(&Lock); }
 
+/* Core 1 tells core 0 at once that a good frame is there: a handler has time until the next header */
+static int Bell;
+
+static void tell(void)
+{
+    static uint32_t told;
+    if (Lin.heard_in != told) {
+        told = Lin.heard_in;
+        multicore_doorbell_set_other_core((uint)Bell);
+    }
+}
+
 #ifdef SIMULATED_BUS
 /* ------------------------------ no wire: src/sim ------------------------------ */
 #define Port Sim_Port
@@ -52,6 +64,7 @@ static void core1_main(void)
         lock();
         sim_step(time_us_64());
         unlock();
+        tell();
         busy_wait_us_32(2u);
     }
 }
@@ -111,6 +124,7 @@ static void core1_main(void)
         }
         lin_step(&Lin, now);
         unlock();
+        tell();
         busy_wait_us_32(2u);             /* lets core 0 have the lock */
     }
 }
@@ -422,6 +436,14 @@ static void pin_kick(void)
     }
 }
 
+static void on_bell(void)
+{
+    multicore_doorbell_clear_current_core((uint)Bell);
+    if (Io.vm.on) {
+        irq_set_pending(Soft);
+    }
+}
+
 static void vm_poll(void)
 {
     if (vm_waits(&Io)) {
@@ -432,6 +454,9 @@ static void vm_poll(void)
 
 static void pins_init(void)
 {
+    Bell = multicore_doorbell_claim_unused(3u, true);
+    irq_set_exclusive_handler(multicore_doorbell_irq_num((uint)Bell), on_bell);
+    irq_set_enabled(multicore_doorbell_irq_num((uint)Bell), true);
     Soft = (uint)user_irq_claim_unused(true);
     irq_set_exclusive_handler(Soft, on_soft);
     irq_set_priority(Soft, PICO_LOWEST_IRQ_PRIORITY);

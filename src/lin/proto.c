@@ -451,7 +451,42 @@ static int read_bytes(const char *s, uint8_t *to, size_t max)
     return (int)(n / 2u);
 }
 
-/* The handlers of scripts: OFF | CODE <offset> <hex> | VAR <n> <double> | HOOK <gp> <entry> | GO <length> <globals> */
+/* the LIN channel for the handlers; bus: the proto_t that has loaded them */
+static bool prog_heard(void *bus, vm_frame_t *f)
+{
+    proto_t    *p = bus;
+    lin_heard_t h;
+    if ((p == NULL) || (p->lin->heard_in == p->lin->heard_out)) {
+        return false;                    /* looked at often: no lock for nothing */
+    }
+    lock(p);
+    bool any = p->lin->open && (p->lin->owner == p) && lin_heard(p->lin, &h);
+    unlock(p);
+    if (any) {
+        *f = (vm_frame_t){ .ts = h.at, .id = h.id, .len = h.len, .own = h.own };
+        memcpy(f->data, h.data, 8u);
+    }
+    return any;
+}
+
+static int prog_publish(void *bus, uint8_t id, const uint8_t *data, uint8_t len)
+{
+    proto_t *p = bus;
+    if (p == NULL) {
+        return 0;
+    }
+    lock(p);
+    bool ok   = p->lin->open && (p->lin->owner == p) && p->lin->frame[id].pub;
+    bool same = ok && (memcmp(p->lin->frame[id].data, data, len) == 0);
+    ok = ok && (lin_publish(p->lin, id, data, len) == LIN_OK);
+    if (ok) {
+        (void)lin_once(p->lin, id);      /* a sporadic frame wants its slot; to all others this means nothing */
+    }
+    unlock(p);
+    return !ok ? 0 : same ? 1 : 2;
+}
+
+/* The handlers of scripts: OFF | CODE <offset> <hex> | VAR <n> <double> | HOOK <gp or 64 + LIN ID> <entry> | SEEN <id> <hex> | GO <length> <globals> */
 static int cmd_prog(proto_t *p, char **w, uint64_t now)
 {
     uint32_t a, b;
@@ -460,11 +495,16 @@ static int cmd_prog(proto_t *p, char **w, uint64_t now)
     if (p->io == NULL) {
         return LIN_ERR_UNKNOWN;
     }
+    bool off = (strcmp(w[1], "OFF") == 0) && (w[2] == NULL);
+    if (off && p->hello && !p->io->on) {
+        p->io->owner = p;                /* handlers of LIN need no pin */
+        p->io->on    = true;
+    }
     if (others_pins(p) || !p->io->on) {
         return LIN_ERR_STATE;
     }
     vm_t *m = &p->io->vm;
-    if ((strcmp(w[1], "OFF") == 0) && (w[2] == NULL)) {
+    if (off) {
         vm_off(p->io);
         return LIN_OK;
     }
@@ -488,6 +528,18 @@ static int cmd_prog(proto_t *p, char **w, uint64_t now)
         if (p->io->port->guard != NULL) { p->io->port->guard(false); }
         return LIN_OK;
     }
+    if (strcmp(w[1], "SEEN") == 0) {     /* what came over LIN before the program was there */
+        int n = read_bytes(w[3], data, 8u);
+        if (n < 1) {
+            return SYNTAX;
+        }
+        if (a >= VM_IDS) {
+            return LIN_ERR_RANGE;
+        }
+        m->last[a].len = (uint8_t)n;
+        memcpy(m->last[a].data, data, (size_t)n);
+        return LIN_OK;
+    }
     if (strcmp(w[1], "CODE") == 0) {
         int n = read_bytes(w[3], data, sizeof(data));
         if (n < 0) {
@@ -503,7 +555,7 @@ static int cmd_prog(proto_t *p, char **w, uint64_t now)
         return SYNTAX;
     }
     if (strcmp(w[1], "HOOK") == 0) {
-        if ((a >= IO_PINS) || (b >= VM_CODE) || (m->hooks == VM_HOOKS)) {
+        if (((a >= IO_PINS) && ((a < VM_LIN) || (a >= VM_LIN + VM_IDS))) || (b >= VM_CODE) || (m->hooks == VM_HOOKS)) {
             return LIN_ERR_RANGE;
         }
         m->hook[m->hooks].pin   = (uint8_t)a;
@@ -512,6 +564,9 @@ static int cmd_prog(proto_t *p, char **w, uint64_t now)
         return LIN_OK;
     }
     if (strcmp(w[1], "GO") == 0) {
+        p->io->bus     = p;
+        p->io->heard   = prog_heard;
+        p->io->publish = prog_publish;
         return vm_go(p->io, a, b) ? (int)LIN_OK : (int)LIN_ERR_RANGE;
     }
     return SYNTAX;
@@ -535,7 +590,7 @@ static void put_values(proto_t *p, const io_event_t *e)
     if (e->what == (uint8_t)IO_VAR) {
         proto_put(p, "VAR %llu %u%s", (unsigned long long)e->ts, (unsigned)e->pin, text);
     } else {
-        proto_put(p, "%s %llu %lu%s", (e->what == (uint8_t)IO_SAY) ? "SAY" : "FAIL", (unsigned long long)e->ts, (unsigned long)e->value, text);
+        proto_put(p, "%s %llu %lu%s", (e->what == (uint8_t)IO_SAY) ? "SAY" : (e->what == (uint8_t)IO_PUB) ? "PUB" : "FAIL", (unsigned long long)e->ts, (unsigned long)e->value, text);
     }
 }
 

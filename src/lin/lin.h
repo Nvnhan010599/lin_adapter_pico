@@ -16,6 +16,7 @@
 #define LIN_EVENTS      256u
 #define LIN_SLOT_MAX_US 60000000u
 #define LIN_SPORADIC    16u              /* frames that can share one sporadic slot */
+#define LIN_HEARD       8u               /* good frames for the handlers of scripts */
 #define LIN_ID_NONE     0xFFu
 #define LIN_BAUD_MIN    1000u
 #define LIN_BAUD_MAX    20000u
@@ -40,6 +41,13 @@ typedef struct {
     uint8_t  len;
     uint8_t  data[9];
 } lin_event_t;
+
+typedef struct {
+    uint64_t at;                         /* the end of the frame, not since lin_open */
+    uint8_t  id, len;
+    bool     own;
+    uint8_t  data[8];
+} lin_heard_t;
 
 /* What the channel needs from the chip */
 typedef struct {
@@ -123,6 +131,11 @@ typedef struct {
     uint16_t    ev_head, ev_count;
     uint32_t    ev_lost;
 
+    /* good frames once more, for whoever must answer before the next header; the oldest ones are given up */
+    lin_heard_t       heard[LIN_HEARD];
+    volatile uint32_t heard_in;
+    uint32_t          heard_out;
+
     const void *owner;                   /* whoever has opened the channel; used by proto.c only */
 } lin_t;
 
@@ -150,5 +163,8 @@ lin_ret_t lin_wake(lin_t *l, uint64_t now);
 
 /* the oldest event; FALSE if there is none. *lost: events dropped since the last call because the queue was full */
 bool lin_event(lin_t *l, lin_event_t *ev, uint32_t *lost);
+
+/* the next good frame; needs no lin_event */
+bool lin_heard(lin_t *l, lin_heard_t *h);
 
 #endif

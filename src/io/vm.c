@@ -16,7 +16,8 @@ static void guard(const io_t *io, bool on)
 static uint64_t clock_now(const io_t *io) { return (io->port->clock != NULL) ? io->port->clock() : io->soft_now; }
 
 /* ------------------------------ what waits ------------------------------ */
-static void push(io_t *io, uint16_t entry, double arg, uint64_t ts)
+/* frame: or NULL. The caller keeps interrupts away */
+static void push(io_t *io, uint16_t entry, double arg, uint64_t ts, const vm_frame_t *frame)
 {
     vm_t *m = &io->vm;
     if (m->q_in - m->q_out >= VM_QUEUE) {
@@ -26,6 +27,11 @@ static void push(io_t *io, uint16_t entry, double arg, uint64_t ts)
     m->queue[m->q_in % VM_QUEUE].entry = entry;
     m->queue[m->q_in % VM_QUEUE].arg   = arg;
     m->queue[m->q_in % VM_QUEUE].ts    = ts;
+    if (frame != NULL) {
+        m->queue[m->q_in % VM_QUEUE].id  = frame->id;
+        m->queue[m->q_in % VM_QUEUE].len = frame->len;
+        memcpy(m->queue[m->q_in % VM_QUEUE].data, frame->data, 8u);
+    }
     __asm__ volatile("" ::: "memory");
     m->q_in++;
     if (io->port->kick != NULL) {
@@ -38,7 +44,7 @@ void vm_edge(io_t *io, uint8_t pin, double value, uint64_t ts)
     vm_t *m = &io->vm;
     for (uint32_t i = 0u; m->on && (i < m->hooks); i++) {
         if (m->hook[i].pin == pin) {
-            push(io, m->hook[i].entry, value, ts);
+            push(io, m->hook[i].entry, value, ts, NULL);
         }
     }
 }
@@ -51,7 +57,7 @@ void vm_timers(io_t *io, uint64_t now, uint64_t *next)
             continue;
         }
         if (now >= m->timer[i].due) {
-            push(io, m->timer[i].entry, NONE, m->timer[i].due);
+            push(io, m->timer[i].entry, NONE, m->timer[i].due, NULL);
             if (m->timer[i].period == 0u) {
                 m->timer[i].on = false;
                 continue;
@@ -67,6 +73,26 @@ void vm_timers(io_t *io, uint64_t now, uint64_t *next)
     }
 }
 
+/* what has come over LIN. Frames of our own start nothing */
+static void listen(io_t *io, bool quiet)
+{
+    vm_t      *m = &io->vm;
+    vm_frame_t f;
+    while ((io->heard != NULL) && io->heard(io->bus, &f)) {
+        f.id &= VM_IDS - 1u;
+        f.len = (f.len > 8u) ? 8u : f.len;
+        m->last[f.id].len = f.len;
+        memcpy(m->last[f.id].data, f.data, 8u);
+        for (uint32_t i = 0u; !quiet && !f.own && (i < m->hooks); i++) {
+            if (m->hook[i].pin == VM_LIN + f.id) {
+                guard(io, true);         /* edges and timers use the same queue */
+                push(io, m->hook[i].entry, NONE, f.ts, &f);
+                guard(io, false);
+            }
+        }
+    }
+}
+
 void vm_off(io_t *io)
 {
     vm_t *m = &io->vm;
@@ -77,6 +103,7 @@ void vm_off(io_t *io)
     m->hooks  = 0u;
     m->missed = false;
     m->mute   = false;
+    memset(m->last, 0, sizeof(m->last));
     for (uint32_t i = 0u; i < VM_TIMERS; i++) {
         m->timer[i].on = false;
     }
@@ -89,6 +116,7 @@ bool vm_go(io_t *io, uint32_t len, uint32_t globals)
     if (m->on || (len > VM_CODE) || (globals > VM_GLOBALS)) {
         return false;
     }
+    listen(io, true);                    /* old ones: no reason to answer them now */
     m->len     = len;
     m->globals = globals;
     m->next    = 0u;
@@ -201,6 +229,29 @@ static void timer_off(io_t *io, double handle)
     }
 }
 
+/* bits of a frame, the lowest one first */
+static double field(const uint8_t *data, uint8_t from, uint8_t n, bool is_signed)
+{
+    uint64_t all;
+    memcpy(&all, data, 8u);
+    all >>= (from & 63u);
+    uint64_t v = all & ((1ull << n) - 1u);
+    return (is_signed && ((v >> (n - 1u)) != 0u)) ? ((double)v - ldexp(1.0, n)) : (double)v;
+}
+
+static bool field_put(uint8_t *data, uint8_t from, uint8_t n, double v)
+{
+    int64_t x;
+    if (!whole(v, &x) || (v >= ldexp(1.0, n)) || (v < -ldexp(1.0, n - 1))) {
+        return false;
+    }
+    uint64_t all, mask = ((1ull << n) - 1u) << (from & 63u);
+    memcpy(&all, data, 8u);
+    all = (all & ~mask) | (((uint64_t)x << (from & 63u)) & mask);
+    memcpy(data, &all, 8u);
+    return true;
+}
+
 /* ------------------------------ one handler ------------------------------ */
 static bool is_false(double v) { return (v == 0.0) || isnan(v); }
 
@@ -233,7 +284,7 @@ static vm_error_t handler(io_t *io, uint32_t pc, double arg, uint16_t *line)
     struct { uint32_t pc, base, top; } frame[VM_FRAMES];
     m->local[0] = arg;
     for (uint32_t used = 0u; used < VM_BUDGET; used++) {
-        if ((pc >= m->len) || (pc + 9u > VM_CODE)) {             /* the longest instruction has 9 bytes */
+        if ((pc >= m->len) || (pc + 11u > VM_CODE)) {            /* the longest instruction has 11 bytes */
             return VM_BAD;
         }
         const uint8_t *c = &m->code[pc];
@@ -324,6 +375,51 @@ static vm_error_t handler(io_t *io, uint32_t pc, double arg, uint16_t *line)
             say(io, IO_SAY, (uint16_t)w, c[3], &s[sp]);
             pc += 3u;
             break;
+        case OP_BYTE:                                            /* index -> byte of the frame; -1 is the last one */
+            NEED(1u);
+            if (!whole(s[sp - 1u], &x)) { return VM_INDEX; }
+            x += (x < 0) ? m->len8 : 0;
+            if ((x < 0) || (x >= m->len8)) { return VM_INDEX; }
+            s[sp - 1u] = m->data[x];
+            break;
+        case OP_MSG:                                             /* 0: ID, 1: length, 2: time */
+            ROOM();
+            s[sp++] = (c[1] == 0u) ? (double)m->id : (c[1] == 1u) ? (double)m->len8 : ((double)m->ts / 1e6 - m->g[0]);
+            pc++;
+            break;
+        case OP_SIG: {                                           /* ID or 255: this frame, first bit, number of bits + 128 if signed */
+            uint8_t n = c[3] & 127u;
+            ROOM();
+            if ((n == 0u) || (n > 52u) || ((c[1] != 255u) && (c[1] >= VM_IDS))) { return VM_BAD; }
+            s[sp++] = (c[1] == 255u) ? field(m->data, c[2], n, c[3] > 127u)
+                    : (m->last[c[1]].len == 0u) ? NONE : field(m->last[c[1]].data, c[2], n, c[3] > 127u);
+            pc += 3u;
+            break;
+        }
+        case OP_FRAME:                                           /* ID, length, 8 bytes to begin with */
+            if ((c[1] >= VM_IDS) || (c[2] == 0u) || (c[2] > 8u)) { return VM_BAD; }
+            m->out_id  = c[1];
+            m->out_len = c[2];
+            memcpy(m->out, &c[3], 8u);
+            pc += 10u;
+            break;
+        case OP_PUT:                                             /* first bit, number of bits */
+            NEED(1u);
+            if ((c[2] == 0u) || (c[2] > 52u)) { return VM_BAD; }
+            if (!field_put(m->out, c[1], c[2], s[--sp])) { return VM_BITS; }
+            pc += 2u;
+            break;
+        case OP_SEND: {                                          /* who sends it, for the PC */
+            int done = (io->publish != NULL) ? io->publish(io->bus, m->out_id, m->out, m->out_len) : 0;
+            if (done == 0) { return VM_SEND; }
+            if (done == 2) {
+                double raw;
+                memcpy(&raw, m->out, 8u);
+                say(io, IO_PUB, (uint16_t)(m->out_id | ((uint16_t)c[1] << 8)), 1u, &raw);
+            }
+            pc++;
+            break;
+        }
         default:       return VM_BAD;
         }
     }
@@ -334,11 +430,17 @@ void vm_run(io_t *io, uint32_t most_us)
 {
     vm_t    *m     = &io->vm;
     uint64_t begin = clock_now(io);
+    if (m->on) {
+        listen(io, false);
+    }
     while (vm_waits(io)) {
         uint32_t at    = m->q_out % VM_QUEUE;
         uint16_t entry = m->queue[at].entry, line = 0u;
         double   arg   = m->queue[at].arg;
-        m->ts = m->queue[at].ts;
+        m->ts   = m->queue[at].ts;
+        m->id   = m->queue[at].id;
+        m->len8 = m->queue[at].len;
+        memcpy(m->data, m->queue[at].data, 8u);
         __asm__ volatile("" ::: "memory");
         m->q_out++;
         vm_error_t e = handler(io, entry, arg, &line);

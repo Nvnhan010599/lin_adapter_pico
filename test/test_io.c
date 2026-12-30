@@ -408,7 +408,7 @@ static void test_program(void)
 {
     char want[200];
     start();
-    SAY("PROG OFF", "ERR PROG STATE");                           /* no pins yet */
+    SAY("PROG CODE 0 00", "ERR PROG STATE");                     /* nobody has asked for it */
     SAY("PIN 8 DO 0", "OK PIN");         /* wired to 16 */
     SAY("PIN 9 DO 0", "OK PIN");
     SAY("PIN 16 DI UP", "OK PIN");
@@ -420,6 +420,9 @@ static void test_program(void)
     SAY("PROG VAR 128 0000000000000000", "ERR PROG RANGE");
     SAY("PROG VAR 1 00", "ERR PROG SYNTAX");
     SAY("PROG HOOK 31 0", "ERR PROG RANGE");
+    SAY("PROG HOOK 128 0", "ERR PROG RANGE");
+    SAY("PROG SEEN 64 00", "ERR PROG RANGE");
+    SAY("PROG SEEN 1 001122334455667788", "ERR PROG SYNTAX");
     SAY("PROG GO 1 129", "ERR PROG RANGE");
     SAY("PROG FLY 1 1", "ERR PROG SYNTAX");
     /* on 16: line 7; g1 += 1; set(9, arg); if arg: timer(later, 2 ms, once); say 5, g1        later: set(9, 0) */
@@ -479,6 +482,65 @@ static void test_program(void)
     CHECK((a != NULL) && (strstr(a, " 300 0000000000000840") != NULL));      /* 3: VM_LONG */
 }
 
+/* a whole good frame of another node */
+static void frame(uint8_t id, const uint8_t *data, uint8_t len)
+{
+    Now += 5000u;
+    lin_rx(&L, 0u, true, true, Now);
+    lin_rx(&L, 0x55u, false, false, Now);
+    lin_rx(&L, lin_pid(id), false, false, Now);
+    for (uint8_t i = 0u; i < len; i++) { lin_rx(&L, data[i], false, false, Now); }
+    lin_rx(&L, lin_checksum(lin_pid(id), true, data, len), false, false, Now);
+}
+
+static void test_program_lin(void)
+{
+    start();                                                     /* no pin at all */
+    SAY("OPEN 19200 SLAVE", "OK OPEN");
+    SAY("FRAME 10 2 E", "OK FRAME");
+    SAY("FRAME 20 2 E", "OK FRAME");
+    SAY("FRAME 21 1 E", "OK FRAME");
+    SAY("PUB 20 FFFF", "OK PUB");
+    SAY("PROG OFF", "OK PROG");
+    SAY("PROG SEEN 33 07", "OK PROG");
+    /* on 10: 20 = { FF with bits 0 to 3 = last byte of 21, signed 8 bits: bits 4 to 7 of it - 9 }; send */
+    CodeN = 0u;
+    op2(OP_ENTER, 0u, 0u);
+    op2(OP_SIG, 0x21u, 0u); op(4u);
+    op2(OP_SIG, 255u, 4u); op(4u); num(9.0); op(OP_SUB);
+    op2(OP_FRAME, 0x20u, 2u); for (int i = 0; i < 8; i++) { op(0xFFu); }
+    op2(OP_PUT, 8u, 8u); op2(OP_PUT, 0u, 4u);
+    op1(OP_SEND, 3u);
+    num(-1.0); op(OP_BYTE); op1(OP_GST, 1u);
+    op1(OP_MSG, 0u); op1(OP_MSG, 1u); op16(OP_SAY, 0u); op(2u);
+    op(OP_END);
+    load();
+    SAY("PROG HOOK 80 0", "OK PROG");
+    SAY("PROG VAR 1 0000000000000000", "OK PROG");
+    go(2u);
+    frame(0x10u, (const uint8_t[]){ 0x40u, 0x11u }, 2u);
+    const char *s = run_us(1000u), *a = strstr(s, " 800 F7FB");
+    CHECK((L.frame[0x20].data[0] == 0xF7u) && (L.frame[0x20].data[1] == 0xFBu));     /* 4 - 9 = -5 */
+    CHECK(strstr(s, "PUB ") != NULL);
+    CHECK(strstr(s, " 800 F7FBFFFFFFFFFFFF") != NULL);           /* 0x320: 3 sends 20 */
+    CHECK(strstr(s, " 1 0000000000003140") != NULL);             /* 0x11 */
+    CHECK(((a = strstr(s, "SAY ")) != NULL) && ((a = strstr(a, " 0 ")) != NULL) && (value(a + 3) == 16.0) && (value(a + 20) == 2.0));
+    frame(0x10u, (const uint8_t[]){ 0x40u, 0x12u }, 2u);         /* the same answer: no news for the PC */
+    CHECK(strstr(run_us(1000u), "PUB") == NULL);
+    frame(0x21u, (const uint8_t[]){ 0x05u }, 1u);                /* no handler, but the next one sees it */
+    CHECK(strstr(run_us(1000u), "SAY") == NULL);
+    frame(0x10u, (const uint8_t[]){ 0xF0u, 0u }, 2u);
+    (void)run_us(1000u);
+    CHECK((L.frame[0x20].data[0] == 0xF5u) && (L.frame[0x20].data[1] == 0x06u));
+    /* a frame that is not ours */
+    SAY("UNPUB 20", "OK UNPUB");
+    frame(0x10u, (const uint8_t[]){ 0xF0u, 0u }, 2u);
+    CHECK(((a = strstr(run_us(1000u), "FAIL ")) != NULL) && (strstr(a, " 0 0000000000002640") != NULL));     /* 11: VM_SEND */
+    CHECK(!L.frame[0x20].pub);
+    (void)run_us(2500000u);
+    CHECK(!Io.vm.on && !Io.on && !L.open);
+}
+
 /* nonsense must not do any harm; this is worth most with -fsanitize=address,undefined */
 static void test_nonsense(void)
 {
@@ -490,7 +552,7 @@ static void test_nonsense(void)
         Io.owner = &P;
         vm_t *m = &Io.vm;
         for (uint32_t i = 0u; i < 400u; i++) {
-            m->code[i] = (uint8_t)(((rand() % 3) != 0) ? (rand() % 48) : (rand() % 256));
+            m->code[i] = (uint8_t)(((rand() % 3) != 0) ? (rand() % 54) : (rand() % 256));
         }
         for (uint32_t i = 0u; i < VM_GLOBALS; i++) { m->g[i] = (rand() % 9) - 4.0; }
         m->hook[0].pin = 16u; m->hook[0].entry = (uint16_t)(rand() % 420); m->hooks = 1u;
@@ -510,6 +572,7 @@ int main(void)
     test_caught_edges();
     test_jobs();
     test_program();
+    test_program_lin();
     test_nonsense();
     test_pc_goes_away();
     test_two_programs();
