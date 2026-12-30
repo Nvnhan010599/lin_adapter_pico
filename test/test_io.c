@@ -510,7 +510,7 @@ static void test_program_lin(void)
     op2(OP_SIG, 255u, 4u); op(4u); num(9.0); op(OP_SUB);
     op2(OP_FRAME, 0x20u, 2u); for (int i = 0; i < 8; i++) { op(0xFFu); }
     op2(OP_PUT, 8u, 8u); op2(OP_PUT, 0u, 4u);
-    op1(OP_SEND, 3u);
+    op1(OP_SEND, 3u); op(OP_POP);
     num(-1.0); op(OP_BYTE); op1(OP_GST, 1u);
     op1(OP_MSG, 0u); op1(OP_MSG, 1u); op16(OP_SAY, 0u); op(2u);
     op(OP_END);

@@ -95,13 +95,15 @@ the 16 hex digits of their bytes, low byte first; NaN is `None`. There is one pr
 
 | Command | Meaning |
 |---|---|
-| `PROG OFF` | stop and forget it. The outputs stay as they are |
+| `PROG OFF` | stop and forget it. The outputs stay as they are. Without any pin set up it asks for the pins, as `PIN` does: handlers of LIN need none (0.10) |
 | `PROG CODE <offset> <hex>` | bytes of the program, 16384 at most |
 | `PROG VAR <n> <double>` | start value of global 1 to 127. Global 0: seconds that the clock of the Pico is ahead of the time that `now()` shall give; it can be set again while the program runs |
-| `PROG HOOK <gp> <entry>` | call this address when the input changes, 64 at most. The argument is the level, or mV |
+| `PROG HOOK <gp> <entry>` | call this address when the input changes, 64 at most. The argument is the level, or mV. 64 + ID (0.10): when this LIN frame has come without error from another node |
+| `PROG SEEN <id> <hex>` | last data of a LIN frame, ID in decimal, for handlers that look at it (0.10) |
 | `PROG GO <length> <globals>` | run |
 
 Events: `VAR <now> <n> <double>` a global has another value, once per ms at most, the last value always arrives. `SAY <now> <n> <double>...` message `n` of the program.
+`PUB <now> <n> <hex>` a handler has changed the data of a LIN frame that this connection publishes: `n` modulo 256 is the ID, the rest a number of the program; 8 bytes, those after the frame are FF (0.10).
 `FAIL <now> <n> <double>` a handler has been stopped at mark `n`, the number says why (`vm_error_t`). Changes of outputs come as `OUT`.
 A handler has 20000 instructions. Setting up a pin, `HELLO`, 2 s of silence and the end of the connection stop the program. `STATE`: no pins set up, or a program is running.
 

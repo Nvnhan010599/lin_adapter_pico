@@ -148,6 +148,12 @@ static void say(io_t *io, io_what_t what, uint16_t id, uint8_t n, const double *
     m->s_in = in + 1u;
 }
 
+static void complain(io_t *io, vm_error_t e, uint16_t line)
+{
+    double code = (double)e;
+    say(io, IO_FAIL, line, 1u, &code);
+}
+
 static double pin_value(const io_t *io, uint32_t pin, bool invert)
 {
     const io_pin_t *p = &io->pin[pin];
@@ -357,7 +363,7 @@ static vm_error_t handler(io_t *io, uint32_t pc, double arg, uint16_t *line)
         case OP_SET:
             NEED(1u);
             if (c[1] >= IO_PINS) { return VM_BAD; }
-            if (!pin_set(io, c[1], c[2] != 0u, s[--sp])) { return VM_PIN; }
+            if (!pin_set(io, c[1], c[2] != 0u, s[--sp])) { complain(io, VM_PIN, *line); }     /* and go on, as on the PC */
             pc += 2u;
             break;
         case OP_NOW:   ROOM(); s[sp++] = (double)clock_now(io) / 1e6 - m->g[0]; break;
@@ -411,7 +417,9 @@ static vm_error_t handler(io_t *io, uint32_t pc, double arg, uint16_t *line)
             break;
         case OP_SEND: {                                          /* who sends it, for the PC */
             int done = (io->publish != NULL) ? io->publish(io->bus, m->out_id, m->out, m->out_len) : 0;
-            if (done == 0) { return VM_SEND; }
+            ROOM();
+            s[sp++] = (done != 0) ? 1.0 : 0.0;                   /* send() is TRUE or FALSE */
+            if (done == 0) { complain(io, VM_SEND, *line); }
             if (done == 2) {
                 double raw;
                 memcpy(&raw, m->out, 8u);
@@ -445,8 +453,7 @@ void vm_run(io_t *io, uint32_t most_us)
         m->q_out++;
         vm_error_t e = handler(io, entry, arg, &line);
         if (e != VM_OK) {
-            double code = (double)e;
-            say(io, IO_FAIL, line, 1u, &code);
+            complain(io, e, line);
         }
         if ((most_us != 0u) && (clock_now(io) - begin >= most_us)) {
             break;
