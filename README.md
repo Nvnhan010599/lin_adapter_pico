@@ -6,7 +6,7 @@ Connects a PC to a LIN bus over USB or Wi-Fi. It is a **monitor**, a **slave** o
 PC ── USB (COM port) or Wi-Fi ── Pico 2 W ── TJA1021 ══ LIN ══ ECU
 ```
 
-**State:** version 0.6 (new: the pins, section 1b; tested on the PC, **not yet on a real Pico**). `lin_adapter_sim.uf2` 0.4 has run on a real Pico 2 W with CANStudio (26 Dec 2026: USB, protocol, LED, both cores). The real bus (`lin_adapter.uf2` with transceiver) is only tested on the PC, bit by bit; **not yet tried on a real wire**. The Wi-Fi of 0.5: lock and commands are tested on the PC; joining a router, TCP on the chip and saving in the flash are **not yet tried on a Pico**.
+**State:** version 0.6.1. On a real Pico 2 W with Windows 11, 30 Dec 2026, `tests/hw_pico.py` of CANStudio has passed with 0.6: all pins of section 1b with wires between them, USB, Wi-Fi (joining, lock, settings kept in the flash), and the LIN master with GP4 wired to GP5 instead of a transceiver (worst deviation of a 50 ms period: 2 us). One pattern of the pins over Wi-Fi came too late there; 0.6.1 sends lost packets again sooner, **not yet tried on the Pico**. **Not yet tried: a transceiver and a real LIN wire.**
 
 ## 1. Wiring
 | Pico 2 W | TJA1021 | |

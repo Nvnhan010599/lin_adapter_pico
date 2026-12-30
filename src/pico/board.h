@@ -7,7 +7,7 @@
 #define LIN_PIN_RX      5u               /* [7] <- RXD, 3.3 V! */
 #define LIN_PIN_SLP_N   6u               /* [9] -> SLP_N: high = awake */
 
-#define FIRMWARE        "0.6"
+#define FIRMWARE        "0.6.1"
 #ifdef SIMULATED_BUS
 #define MODEL           "PICO2W-SIM"     /* so that nobody takes its data for real */
 #else

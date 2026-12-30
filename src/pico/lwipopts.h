@@ -18,6 +18,10 @@
 #define TCP_MSS                     1460
 #define TCP_WND                     (4 * TCP_MSS)
 #define TCP_SND_BUF                 (8 * TCP_MSS)
+/* A lost packet is sent again after 3 ticks of the slow timer, which is twice this one. With the usual 250 ms that is up
+ * to 1.5 s, and when a second one is lost longer than the watchdog of 2 s: the outputs would go to their safe values */
+#define TCP_TMR_INTERVAL            50
+#define LWIP_TCP_RTO_TIME           1000
 #define TCP_SND_QUEUELEN            ((4 * (TCP_SND_BUF) + (TCP_MSS - 1)) / (TCP_MSS))
 #define LWIP_NETIF_STATUS_CALLBACK  1
 #define LWIP_NETIF_LINK_CALLBACK    1
