@@ -27,4 +27,4 @@ static uint32_t mv(uint8_t p)
     return (from->mode == 'p') ? (from->value * 3300u / IO_DUTY_MAX) : ((from->mode == 'o') && (from->value != 0u)) ? 3300u : 0u;
 }
 
-const io_port_t Test_Pins = { off, in, out, put, get, pwm, duty, analog, mv, NULL, NULL, NULL, NULL };
+const io_port_t Test_Pins = { off, in, out, put, get, pwm, duty, analog, mv, NULL, NULL, NULL, NULL, NULL };

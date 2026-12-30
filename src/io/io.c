@@ -80,6 +80,7 @@ io_ret_t io_setup(io_t *io, uint32_t pin, io_mode_t mode, uint32_t safe, uint32_
         return IO_OK;
     }
     jobs_without(io, pin);
+    vm_off(io);                          /* it was made for other pins */
     *p = (io_pin_t){ .mode = (uint8_t)mode, .safe = safe, .value = safe, .said = safe, .arg = arg, .at = now, .credit = IO_BURST, .credit_at = now };
     switch (mode) {
     case IO_DI:
@@ -198,9 +199,18 @@ void io_run(io_t *io, uint64_t now)
             next = j->t0 + j->step[j->next].after;
         }
     }
+    vm_timers(io, clock_now(io, now), &next);
     if (io->port->wake != NULL) {
         io->port->wake(next);
     }
+}
+
+void io_put_now(io_t *io, uint32_t pin, uint32_t value)
+{
+    guard(io, true);
+    put(io, pin, value);
+    note(io, IO_OUT, (uint8_t)pin, value, clock_now(io, io->soft_now));
+    guard(io, false);
 }
 
 void io_edge(io_t *io, uint8_t pin, bool level, uint64_t ts)
@@ -218,6 +228,7 @@ void io_edge(io_t *io, uint8_t pin, bool level, uint64_t ts)
     if (any) {
         io_run(io, ts);
     }
+    vm_edge(io, pin, level ? 1.0 : 0.0, ts);
 }
 
 io_ret_t io_job_off(io_t *io, uint32_t n)
@@ -306,11 +317,13 @@ static void jobs_off(io_t *io)
     }
     io->log_out = io->log_in;
     guard(io, false);
+    vm_off(io);
 }
 
 /* a port without interrupts: the inputs are looked at here */
 static void jobs_poll(io_t *io, uint64_t now)
 {
+    io->soft_now = now;
     for (uint8_t i = 0u; i < IO_PINS; i++) {
         io_pin_t *p = &io->pin[i];
         if (p->mode == IO_DI) {
@@ -322,13 +335,54 @@ static void jobs_poll(io_t *io, uint64_t now)
         }
     }
     io_run(io, now);
+    vm_run(io, 0u);
+}
+
+/* messages of the handlers, and globals that have another value than the PC knows */
+static bool vm_event(io_t *io, io_event_t *e, uint64_t now)
+{
+    vm_t *m = &io->vm;
+    if (m->s_out != m->s_in) {
+        uint32_t at = m->s_out % VM_SAYS;
+        *e = (io_event_t){ .ts = m->say[at].ts, .value = m->say[at].id, .what = m->say[at].what, .n = m->say[at].n };
+        memcpy(e->v, m->say[at].v, sizeof(e->v));
+        __asm__ volatile("" ::: "memory");
+        m->s_out++;
+        return true;
+    }
+    if (m->missed || m->mute) {
+        *e = (io_event_t){ .ts = now, .what = IO_FAIL, .n = 1u, .v = { m->missed ? (double)VM_MISSED : (double)VM_MUTE } };
+        if (m->missed) {
+            m->missed = false;
+        } else {
+            m->mute = false;
+        }
+        return true;
+    }
+    for (uint32_t k = 0u; m->on && (k < m->globals); k++) {
+        uint32_t i = m->next;
+        m->next = (i + 1u) % m->globals;
+        if (now < m->told[i] + IO_GAP_US) {
+            continue;
+        }
+        guard(io, true);                 /* 8 bytes: a handler could come between them */
+        double v = m->g[i];
+        guard(io, false);
+        if (memcmp(&v, &m->said[i], sizeof(v)) != 0) {
+            m->said[i] = v;
+            m->told[i] = now;
+            *e = (io_event_t){ .ts = now, .pin = (uint8_t)i, .what = IO_VAR, .n = 1u, .v = { v } };
+            return true;
+        }
+    }
+    return false;
 }
 
 static bool log_event(io_t *io, io_event_t *e)
 {
     while (io->log_out != io->log_in) {
         uint32_t at = io->log_out % IO_LOG;
-        *e = (io_event_t){ io->log[at].ts, io->log[at].pin, io->log[at].value, io->log[at].what };
+        *e = (io_event_t){ .ts = io->log[at].ts, .pin = io->log[at].pin, .value = io->log[at].value, .what = io->log[at].what };
         __asm__ volatile("" ::: "memory");
         io->log_out++;
         if (e->what == (uint8_t)IO_DONE) {
@@ -377,7 +431,7 @@ static bool edge_event(io_t *io, io_event_t *e)
         }
         p->value = level;
         p->at    = ts;
-        *e = (io_event_t){ ts, i, level, IO_IN };
+        *e = (io_event_t){ .ts = ts, .pin = i, .value = level, .what = IO_IN };
         return true;
     }
     return false;
@@ -391,7 +445,7 @@ bool io_event(io_t *io, io_event_t *e, uint64_t now)
     if (io->port->guard == NULL) {
         jobs_poll(io, now);
     }
-    if (log_event(io, e)) {
+    if (log_event(io, e) || vm_event(io, e, now)) {
         return true;
     }
     if (edge_event(io, e)) {
@@ -413,19 +467,26 @@ bool io_event(io_t *io, io_event_t *e, uint64_t now)
             if (mv == IO_NO_VALUE) {
                 continue;
             }
+            guard(io, true);
+            bool other = !p->told || (p->value != mv);
             p->value = mv;
+            p->told  = true;             /* before the handler looks at it */
+            if (other) {
+                vm_edge(io, i, (double)mv, now);
+            }
+            guard(io, false);
             p->at    = (now >= p->at + p->arg) ? (now + p->arg) : (p->at + p->arg);      /* no backlog */
         } else if (((p->mode == IO_DO) || (p->mode == IO_PWM)) && (p->value != p->said) && (now >= p->at + IO_GAP_US)) {
             uint32_t v = p->value;       /* some of its changes were left out: this is the last one */
             p->said = v;
             p->at   = now;
-            *e = (io_event_t){ now, i, v, IO_OUT };
+            *e = (io_event_t){ .ts = now, .pin = i, .value = v, .what = IO_OUT };
             return true;
         } else {
             continue;
         }
         p->told = true;
-        *e = (io_event_t){ now, i, p->value, IO_IN };
+        *e = (io_event_t){ .ts = now, .pin = i, .value = p->value, .what = IO_IN };
         return true;
     }
     return false;

@@ -19,11 +19,12 @@ endif()
 
 project(lin_adapter C CXX ASM)
 set(CMAKE_C_STANDARD 11)
-set(sources src/lin/lin.c src/lin/proto.c src/lin/led.c src/io/io.c)
+set(sources src/lin/lin.c src/lin/proto.c src/lin/led.c src/io/io.c src/io/vm.c)
 set(net src/net/net.c src/net/sha256.c)
 
 if(PC)
     enable_testing()
+    link_libraries(m)
     add_executable(test_adapter test/test_adapter.c test/wire.c ${sources})
     target_include_directories(test_adapter PRIVATE src/lin src/io test)
     target_compile_options(test_adapter PRIVATE -Wall -Wextra)

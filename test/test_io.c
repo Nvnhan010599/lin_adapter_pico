@@ -373,6 +373,133 @@ static void test_pc_does_not_read(void)
     CHECK(strstr(run_us(5000u), " 16 1") != NULL);
 }
 
+/* ------------------------------ handlers of scripts ------------------------------ */
+static uint8_t Code[600];
+static size_t  CodeN;
+static void op(uint8_t o)                          { Code[CodeN++] = o; }
+static void op1(uint8_t o, uint8_t a)              { op(o); op(a); }
+static void op2(uint8_t o, uint8_t a, uint8_t b)   { op(o); op(a); op(b); }
+static void op16(uint8_t o, size_t a)              { op2(o, (uint8_t)a, (uint8_t)(a >> 8)); }
+static void num(double v)                          { op(OP_NUM); memcpy(&Code[CodeN], &v, 8u); CodeN += 8u; }
+
+static const char *hex(const void *data, size_t n)
+{
+    static char t[300];
+    for (size_t i = 0u; i < n; i++) { (void)sprintf(&t[2u * i], "%02X", ((const uint8_t *)data)[i]); }
+    return t;
+}
+static void load(void)
+{
+    char s[340];
+    for (size_t i = 0u; i < CodeN; i += 100u) {
+        (void)snprintf(s, sizeof(s), "PROG CODE %u %s", (unsigned)i, hex(&Code[i], (CodeN - i > 100u) ? 100u : (CodeN - i)));
+        SAY(s, "OK PROG");
+    }
+}
+static void go(unsigned globals)
+{
+    char s[60];
+    (void)snprintf(s, sizeof(s), "PROG GO %u %u", (unsigned)CodeN, globals);
+    SAY(s, "OK PROG");
+}
+static double value(const char *s) { double v; uint8_t b[8]; unsigned x; for (int i = 0; i < 8; i++) { (void)sscanf(&s[2 * i], "%2x", &x); b[i] = (uint8_t)x; } memcpy(&v, b, 8u); return v; }
+
+static void test_program(void)
+{
+    char want[200];
+    start();
+    SAY("PROG OFF", "ERR PROG STATE");                           /* no pins yet */
+    SAY("PIN 8 DO 0", "OK PIN");         /* wired to 16 */
+    SAY("PIN 9 DO 0", "OK PIN");
+    SAY("PIN 16 DI UP", "OK PIN");
+    (void)run_us(2000u);
+    SAY("PROG OFF", "OK PROG");
+    SAY("PROG CODE 0 0", "ERR PROG SYNTAX");
+    SAY("PROG CODE 16384 00", "ERR PROG RANGE");
+    SAY("PROG CODE 0 0G", "ERR PROG SYNTAX");
+    SAY("PROG VAR 128 0000000000000000", "ERR PROG RANGE");
+    SAY("PROG VAR 1 00", "ERR PROG SYNTAX");
+    SAY("PROG HOOK 31 0", "ERR PROG RANGE");
+    SAY("PROG GO 1 129", "ERR PROG RANGE");
+    SAY("PROG FLY 1 1", "ERR PROG SYNTAX");
+    /* on 16: line 7; g1 += 1; set(9, arg); if arg: timer(later, 2 ms, once); say 5, g1        later: set(9, 0) */
+    CodeN = 0u;
+    op2(OP_ENTER, 1u, 1u);
+    op16(OP_LINE, 7u);
+    op1(OP_GLD, 1u); num(1.0); op(OP_ADD); op1(OP_GST, 1u);
+    op1(OP_LLD, 0u); op2(OP_SET, 9u, 0u);
+    op1(OP_LLD, 0u);
+    size_t jump = CodeN; op16(OP_JZ, 0u);
+    num(2.0); num(0.0);
+    size_t timer = CodeN; op16(OP_TIMER, 0u); op(OP_POP);
+    Code[jump + 1u] = (uint8_t)CodeN; Code[jump + 2u] = 0u;
+    op1(OP_GLD, 1u); op16(OP_SAY, 5u); op(1u);
+    op(OP_END);
+    Code[timer + 1u] = (uint8_t)CodeN; Code[timer + 2u] = 0u;
+    op2(OP_ENTER, 0u, 0u); num(0.0); op2(OP_SET, 9u, 0u); op(OP_END);
+    load();
+    SAY("PROG VAR 1 000000000000F03F", "OK PROG");               /* 1.0 */
+    SAY("PROG HOOK 16 0", "OK PROG");
+    go(2u);
+    SAY("PROG CODE 0 00", "ERR PROG STATE");
+    SAY("PROG VAR 1 0000000000000000", "ERR PROG STATE");
+    SAY("PROG VAR 0 0000000000000000", "OK PROG");
+    CHECK(strcmp(run_us(3000u), "") == 0);
+    SET("SET 8 1");
+    uint64_t t = Now + 50u;
+    const char *s = run_us(5000u);
+    (void)snprintf(want, sizeof(want), "OUT %llu 9 1|", (unsigned long long)t);
+    CHECK(strstr(s, want) != NULL);
+    (void)snprintf(want, sizeof(want), "OUT %llu 9 0", (unsigned long long)(t + 2000u));       /* from the event on */
+    CHECK(strstr(s, want) != NULL);
+    (void)snprintf(want, sizeof(want), "SAY %llu 5 ", (unsigned long long)t);
+    const char *a = strstr(s, want);
+    CHECK((a != NULL) && (value(a + strlen(want)) == 2.0));
+    a = strstr(s, "VAR ");
+    CHECK((a != NULL) && (strstr(a, " 1 0000000000000040") != NULL));
+    /* another use of a pin ends it, so does the PC that goes away */
+    SAY("PIN 9 DO 0", "OK PIN");
+    SET("SET 8 0");
+    CHECK(strstr(run_us(3000u), "SAY") == NULL);
+    SAY("PROG HOOK 16 0", "OK PROG");
+    go(2u);
+    CHECK(Io.vm.on);
+    (void)run_us(2500000u);
+    CHECK(!Io.vm.on);
+    /* a loop without end */
+    SAY("PIN 16 DI UP", "OK PIN");
+    SAY("PIN 8 DO 0", "OK PIN");
+    (void)run_us(2000u);
+    CodeN = 0u; op16(OP_LINE, 300u); op16(OP_JMP, 0u);
+    load();
+    SAY("PROG HOOK 16 0", "OK PROG");
+    go(1u);
+    SET("SET 8 1");
+    CHECK((a = strstr(run_us(100u), "FAIL ")) != NULL);
+    CHECK((a != NULL) && (strstr(a, " 300 0000000000000840") != NULL));      /* 3: VM_LONG */
+}
+
+/* nonsense must not do any harm; this is worth most with -fsanitize=address,undefined */
+static void test_nonsense(void)
+{
+    srand(1);
+    for (int k = 0; k < 20000; k++) {
+        start();
+        io_setup(&Io, 8u, IO_DO, 0u, 0u, Now); io_setup(&Io, 2u, IO_PWM, 0u, 1000u, Now); io_setup(&Io, 16u, IO_DI, 0u, 1u, Now);
+        io_setup(&Io, 26u, IO_AI, 0u, 1u, Now);
+        Io.owner = &P;
+        vm_t *m = &Io.vm;
+        for (uint32_t i = 0u; i < 400u; i++) {
+            m->code[i] = (uint8_t)(((rand() % 3) != 0) ? (rand() % 48) : (rand() % 256));
+        }
+        for (uint32_t i = 0u; i < VM_GLOBALS; i++) { m->g[i] = (rand() % 9) - 4.0; }
+        m->hook[0].pin = 16u; m->hook[0].entry = (uint16_t)(rand() % 420); m->hooks = 1u;
+        CHECK(vm_go(&Io, 400u, (uint32_t)(rand() % 129)));
+        for (int i = 0; i < 4; i++) { Pin[8].value ^= 1u; Now += 1000u; proto_poll(&P, Now); (void)heard(); }
+        CHECK(Io.on);
+    }
+}
+
 int main(void)
 {
     test_outputs();
@@ -382,6 +509,8 @@ int main(void)
     test_analog();
     test_caught_edges();
     test_jobs();
+    test_program();
+    test_nonsense();
     test_pc_goes_away();
     test_two_programs();
     test_pc_does_not_read();

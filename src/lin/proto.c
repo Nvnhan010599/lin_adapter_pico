@@ -434,6 +434,111 @@ static int cmd_go(proto_t *p, char **w, uint64_t now)
     return others_pins(p) ? (int)LIN_ERR_STATE : io_answer(io_go(p->io, n - 1u, now));
 }
 
+/* pairs of hex digits -> how many bytes, or -1 */
+static int read_bytes(const char *s, uint8_t *to, size_t max)
+{
+    size_t n = strlen(s);
+    if (((n % 2u) != 0u) || (n / 2u > max)) {
+        return -1;
+    }
+    for (size_t i = 0u; i < n; i++) {
+        int d = hex_digit(s[i]);
+        if (d < 0) {
+            return -1;
+        }
+        to[i / 2u] = (uint8_t)(((i % 2u) == 0u) ? (d * 16) : (to[i / 2u] + d));
+    }
+    return (int)(n / 2u);
+}
+
+/* The handlers of scripts: OFF | CODE <offset> <hex> | VAR <n> <double> | HOOK <gp> <entry> | GO <length> <globals> */
+static int cmd_prog(proto_t *p, char **w, uint64_t now)
+{
+    uint32_t a, b;
+    uint8_t  data[PROTO_LINE / 2u];
+    (void)now;
+    if (p->io == NULL) {
+        return LIN_ERR_UNKNOWN;
+    }
+    if (others_pins(p) || !p->io->on) {
+        return LIN_ERR_STATE;
+    }
+    vm_t *m = &p->io->vm;
+    if ((strcmp(w[1], "OFF") == 0) && (w[2] == NULL)) {
+        vm_off(p->io);
+        return LIN_OK;
+    }
+    if ((w[2] == NULL) || (w[3] == NULL) || !read_dec(w[2], &a)) {
+        return SYNTAX;
+    }
+    bool var = strcmp(w[1], "VAR") == 0;
+    if (m->on && !(var && (a == 0u))) {  /* number 0 is the clock of the PC: it is set again and again */
+        return LIN_ERR_STATE;
+    }
+    if (var) {
+        if (read_bytes(w[3], data, 8u) != 8) {
+            return SYNTAX;
+        }
+        if (a >= VM_GLOBALS) {
+            return LIN_ERR_RANGE;
+        }
+        if (p->io->port->guard != NULL) { p->io->port->guard(true); }
+        memcpy(&m->g[a], data, 8u);
+        memcpy(&m->said[a], data, 8u);
+        if (p->io->port->guard != NULL) { p->io->port->guard(false); }
+        return LIN_OK;
+    }
+    if (strcmp(w[1], "CODE") == 0) {
+        int n = read_bytes(w[3], data, sizeof(data));
+        if (n < 0) {
+            return SYNTAX;
+        }
+        if ((a > VM_CODE) || ((uint32_t)n > VM_CODE - a)) {
+            return LIN_ERR_RANGE;
+        }
+        memcpy(&m->code[a], data, (size_t)n);
+        return LIN_OK;
+    }
+    if (!read_dec(w[3], &b)) {
+        return SYNTAX;
+    }
+    if (strcmp(w[1], "HOOK") == 0) {
+        if ((a >= IO_PINS) || (b >= VM_CODE) || (m->hooks == VM_HOOKS)) {
+            return LIN_ERR_RANGE;
+        }
+        m->hook[m->hooks].pin   = (uint8_t)a;
+        m->hook[m->hooks].entry = (uint16_t)b;
+        m->hooks++;
+        return LIN_OK;
+    }
+    if (strcmp(w[1], "GO") == 0) {
+        return vm_go(p->io, a, b) ? (int)LIN_OK : (int)LIN_ERR_RANGE;
+    }
+    return SYNTAX;
+}
+
+/* doubles as the hex of their bytes: exact, and nothing to print on the Pico */
+static void put_values(proto_t *p, const io_event_t *e)
+{
+    char  text[VM_VALUES * 17u + 1u];
+    char *to = text;
+    for (uint8_t i = 0u; i < e->n; i++) {
+        uint8_t b[8];
+        memcpy(b, &e->v[i], 8u);
+        *to++ = ' ';
+        for (uint8_t k = 0u; k < 8u; k++) {
+            *to++ = "0123456789ABCDEF"[b[k] >> 4];
+            *to++ = "0123456789ABCDEF"[b[k] & 15u];
+        }
+    }
+    *to = '\0';
+    if (e->what == (uint8_t)IO_VAR) {
+        proto_put(p, "VAR %llu %u%s", (unsigned long long)e->ts, (unsigned)e->pin, text);
+    } else {
+        proto_put(p, "%s %llu %lu%s", (e->what == (uint8_t)IO_SAY) ? "SAY" : "FAIL", (unsigned long long)e->ts, (unsigned long)e->value, text);
+    }
+}
+
 static int cmd_time(proto_t *p, char **w, uint64_t now)
 {
     (void)w;
@@ -469,6 +574,7 @@ static const struct {
     { "WAKE",  1u, 0u, false, cmd_wake },
     { "PIN",   3u, 2u, true,  cmd_pin },   { "SET",   3u, 0u, true,  cmd_set },   { "TIME",  1u, 0u, true,  cmd_time },
     { "JOB",   3u, 2u, true,  cmd_job },   { "STEP",  5u, 0u, true,  cmd_step },  { "GO",    2u, 0u, true,  cmd_go },
+    { "PROG",  2u, 2u, true,  cmd_prog },
 };
 
 static void execute(proto_t *p, uint64_t now)
@@ -580,6 +686,10 @@ void proto_poll(proto_t *p, uint64_t now)
     io_event_t e;                        /* what does not fit now is not lost: the pin is looked at again */
     while ((p->io != NULL) && (p->io->owner == p) && (PROTO_OUT - p->count >= 2u * REPLY_ROOM) && io_event(p->io, &e, now)) {
         static const char *const what[] = { "IN", "OUT", "DONE" };
+        if (e.what >= (uint8_t)IO_VAR) {
+            put_values(p, &e);
+            continue;
+        }
         proto_put(p, "%s %llu %u %lu", what[e.what], (unsigned long long)e.ts, (unsigned)e.pin + ((e.what == (uint8_t)IO_DONE) ? 1u : 0u),
                   (unsigned long)e.value);
     }

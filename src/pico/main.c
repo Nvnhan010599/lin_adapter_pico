@@ -17,6 +17,7 @@
 #include "hardware/clocks.h"
 #include "hardware/dma.h"
 #include "hardware/gpio.h"
+#include "hardware/irq.h"
 #include "hardware/pwm.h"
 #include "hardware/sync.h"
 #include "hardware/timer.h"
@@ -124,11 +125,12 @@ static void core1_main(void)
 typedef struct { uint64_t ts; uint8_t pin; bool level; } edge_t;
 static edge_t            Edge[EDGES];
 static volatile uint32_t EdgeIn, EdgeOut;
-static struct { uint32_t ms; uint32_t n; volatile bool off; } Storm[NUM_BANK0_GPIOS];
+static struct { uint32_t ms; uint32_t n; volatile bool off, level; } Storm[NUM_BANK0_GPIOS];
 static volatile bool     Stormy;
 
 static void note_edge(uint8_t pin, bool level, uint64_t ts)
 {
+    Storm[pin].level = level;
     io_edge(&Io, pin, level, ts);        /* first of all the rules: they answer at once */
     uint32_t in = EdgeIn;
     if (in - EdgeOut < EDGES) {          /* full: left out, the last level is reported all the same */
@@ -170,7 +172,13 @@ static bool pin_edge(uint8_t *pin, bool *level, uint64_t *ts)
             for (uint i = 0u; i < NUM_BANK0_GPIOS; i++) {
                 if (Storm[i].off && (ms - Storm[i].ms >= 10u)) {
                     Storm[i].off = false;
+                    uint32_t irq = save_and_disable_interrupts();
                     gpio_set_irq_enabled(i, GPIO_IRQ_EDGE_RISE | GPIO_IRQ_EDGE_FALL, true);
+                    bool last = gpio_get(i);
+                    if (last != Storm[i].level) {                /* rules and handlers must know how it has ended */
+                        note_edge((uint8_t)i, last, time_us_64());
+                    }
+                    restore_interrupts(irq);
                 } else if (Storm[i].off) {
                     Stormy = true;
                 } else {
@@ -395,8 +403,39 @@ static void pin_wake(uint64_t at)
     }
 }
 
+/* The handlers of scripts: the lowest of all interrupts of this core, edges and the alarm come through at any time.
+ * After a slice with work left it is the turn of the main loop: a script that is too slow must not cut off the PC. */
+#define SLICE_US    500u
+static uint          Soft;
+static volatile bool Tired;
+
+static void on_soft(void)
+{
+    vm_run(&Io, SLICE_US);
+    Tired = vm_waits(&Io);
+}
+
+static void pin_kick(void)
+{
+    if (!Tired) {
+        irq_set_pending(Soft);
+    }
+}
+
+static void vm_poll(void)
+{
+    if (vm_waits(&Io)) {
+        Tired = false;
+        irq_set_pending(Soft);
+    }
+}
+
 static void pins_init(void)
 {
+    Soft = (uint)user_irq_claim_unused(true);
+    irq_set_exclusive_handler(Soft, on_soft);
+    irq_set_priority(Soft, PICO_LOWEST_IRQ_PRIORITY);
+    irq_set_enabled(Soft, true);
     Alarm = hardware_alarm_claim_unused(true);
     hardware_alarm_set_callback((uint)Alarm, on_alarm);
     adc_init();
@@ -405,7 +444,7 @@ static void pins_init(void)
     irq_set_enabled(IO_IRQ_BANK0, true);
 }
 
-static const io_port_t Pins = { pin_off, pin_in, pin_out, pin_put, pin_get, pin_pwm, pin_duty, pin_analog, pin_mv, pin_edge, pin_clock, pin_wake, pin_guard };
+static const io_port_t Pins = { pin_off, pin_in, pin_out, pin_put, pin_get, pin_pwm, pin_duty, pin_analog, pin_mv, pin_edge, pin_clock, pin_wake, pin_kick, pin_guard };
 
 /* ------------------------------ the LED ------------------------------ */
 /* On a Pico W it hangs at the Wi-Fi chip. Over USB the adapter works without that chip, too */
@@ -471,6 +510,7 @@ int main(void)
         tud_task();
         led_poll();
         adc_poll();
+        vm_poll();
         if (HasRadio) {
             wifi_poll();
         }

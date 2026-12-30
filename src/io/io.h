@@ -5,6 +5,7 @@
 #ifndef IO_H
 #define IO_H
 
+#include "vm.h"
 #include <stdbool.h>
 #include <stdint.h>
 
@@ -38,9 +39,10 @@ typedef struct {
     void     (*analog)(uint8_t pin);
     uint32_t (*mv)(uint8_t pin);                     /* the mean since the last call, or IO_NO_VALUE */
     bool     (*edge)(uint8_t *pin, bool *level, uint64_t *ts);       /* next change of an input that was caught; may be NULL */
-    /* The three below only when jobs are run by interrupts: io_edge() for every change of an input, io_run() at the time asked for */
+    /* The four below only when jobs are run by interrupts: io_edge() for every change of an input, io_run() at the time asked for */
     uint64_t (*clock)(void);
     void     (*wake)(uint64_t at);                   /* call io_run then; IO_NEVER: not needed any more */
+    void     (*kick)(void);                          /* call vm_run soon, where all these interrupts come through */
     void     (*guard)(bool on);                      /* keep those interrupts away for a moment; NULL: no interrupts */
 } io_port_t;
 
@@ -59,7 +61,8 @@ typedef struct {
     uint64_t  t0;
     io_step_t step[IO_STEPS];
 } io_job_t;
-typedef enum { IO_IN, IO_OUT, IO_DONE } io_what_t;                   /* DONE: pin is the number of the job, value how often it ran */
+/* DONE: pin is the number of the job, value how often it ran. The others are of vm.c, VAR: a global has another value */
+typedef enum { IO_IN, IO_OUT, IO_DONE, IO_VAR, IO_SAY, IO_FAIL } io_what_t;
 
 typedef struct {
     uint8_t  mode;
@@ -74,7 +77,7 @@ typedef struct {
     bool     level;                      /* without interrupts: for the triggers */
 } io_pin_t;
 
-typedef struct {
+typedef struct io_s {
     const io_port_t *port;
     io_pin_t         pin[IO_PINS];
     uint8_t          next;               /* takes turns */
@@ -83,9 +86,17 @@ typedef struct {
     io_job_t         job[IO_JOBS];
     struct { uint64_t ts; uint32_t value; uint8_t pin; uint8_t what; } log[IO_LOG];
     volatile uint32_t log_in, log_out;
+    vm_t             vm;                 /* the handlers of scripts */
+    uint64_t         soft_now;           /* the time, for a port without clock */
 } io_t;
 
-typedef struct { uint64_t ts; uint8_t pin; uint32_t value; uint8_t what; } io_event_t;
+typedef struct {
+    uint64_t ts;
+    uint8_t  pin;                        /* VAR: number of the global */
+    uint32_t value;                      /* SAY: which message; FAIL: where */
+    uint8_t  what, n;
+    double   v[VM_VALUES];
+} io_event_t;
 
 void     io_init(io_t *io, const io_port_t *port);
 /* safe: DO 0 or 1, PWM duty. arg: DI pull-up, PWM Hz, AI milliseconds */
@@ -101,6 +112,7 @@ io_ret_t io_go(io_t *io, uint32_t n, uint64_t now);
 io_ret_t io_job_off(io_t *io, uint32_t n);
 void     io_edge(io_t *io, uint8_t pin, bool level, uint64_t ts);    /* from the interrupts of the port */
 void     io_run(io_t *io, uint64_t now);
+void     io_put_now(io_t *io, uint32_t pin, uint32_t value);     /* for vm.c: an output with a right value */
 
 /* divider (1/16) and top of a PWM counter; the period is (top + 1) * div / 16 clocks */
 void     io_pwm_calc(uint32_t clock, uint32_t hz, uint32_t *div16, uint32_t *top);
